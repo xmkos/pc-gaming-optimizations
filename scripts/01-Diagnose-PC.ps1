@@ -189,30 +189,52 @@ if ($excl -and $excl.Count -gt 0) {
     Write-Status 'WARN' "No Windows Defender game folder exclusions found."
 }
 
+function Test-DllAclBlocked($FilePath) {
+    if (-not (Test-Path -LiteralPath $FilePath)) { return $true }
+    try {
+        $evSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0')
+        $acl = Get-Acl -LiteralPath $FilePath -ErrorAction Stop
+        $deny = $acl.Access | Where-Object {
+            $_.AccessControlType -eq 'Deny' -and
+            $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) -eq $evSid
+        }
+        return ($null -ne $deny)
+    } catch { return $false }
+}
+
 $activeHooks = @()
 foreach ($p in @(
     'C:\Program Files (x86)\Steam\GameOverlayRenderer64.dll',
+    'C:\Program Files (x86)\Steam\VkLayer_steam_fossilize64.dll',
+    "$env:WINDIR\System32\nvspcap64.dll",
+    "$env:WINDIR\System32\amddvr64.dll",
     'C:\Program Files\Electronic Arts\EA Desktop\EA Desktop\IGO64.dll',
     'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\overlay64.dll',
     'C:\Program Files (x86)\Overwolf\OWClient.dll'
 )) {
-    if (Test-Path -LiteralPath $p) { $activeHooks += (Split-Path $p -Leaf) }
+    if ((Test-Path -LiteralPath $p) -and -not (Test-DllAclBlocked $p)) { $activeHooks += (Split-Path $p -Leaf) }
 }
 foreach ($df in @('Discord','DiscordPTB','DiscordCanary','DiscordDevelopment')) {
     $db = Join-Path $env:LOCALAPPDATA $df
-    if ((Test-Path $db) -and (Get-ChildItem $db -Filter 'DiscordHook*.dll' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) {
-        $activeHooks += "$df Hook"
+    if (Test-Path $db) {
+        $dDll = Get-ChildItem $db -Filter 'DiscordHook*.dll' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($dDll -and -not (Test-DllAclBlocked $dDll.FullName)) { $activeHooks += "$df Hook" }
     }
 }
 if ($activeHooks.Count -gt 0) {
-    Write-Status 'WARN' ("Active third-party overlay DLL hooks: {0}" -f ($activeHooks -join ', '))
+    Write-Status 'WARN' ("Unblocked overlay DLL hooks: {0}" -f ($activeHooks -join ', '))
 } else {
-    Write-Status 'OK' "No active third-party overlay DLL hooks detected."
+    Write-Status 'OK' "All checked third-party overlay DLL hooks are blocked."
 }
 
 $brokenVk = 0; $overlayVk = 0
-$vkPat = 'SteamOverlayVulkanLayer|SteamFossilizeVulkanLayer|EOSOverlayVkLayer|Discord.*Vulkan|Overwolf|obs-vulkan|cfx_osd_vklayer|RTSSVkLayer|GalaxyOverlay|IGO|Ubisoft|SteelSeries|Medal|bdcamvk|Mirillis|ReShade'
-foreach ($vkKey in @('HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers', 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers')) {
+$vkPat = 'SteamOverlayVulkanLayer|SteamFossilizeVulkanLayer|EOSOverlayVkLayer|Discord.*Vulkan|Overwolf|obs-vulkan|cfx_osd_vklayer|RTSSVkLayer|GalaxyOverlay|galaxy_overlay|IGO|Ubisoft|SteelSeries|Medal|bdcamvk|Mirillis|Razer|Precision X1'
+foreach ($vkKey in @(
+    'HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers',
+    'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers',
+    'HKCU:\SOFTWARE\Khronos\Vulkan\ImplicitLayers',
+    'HKCU:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers'
+)) {
     if (Test-Path $vkKey) {
         foreach ($p in (Get-Item $vkKey).Property) {
             if ((Get-ItemProperty $vkKey).$p -eq 0) {
@@ -222,7 +244,7 @@ foreach ($vkKey in @('HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers', 'HKLM:\SOFT
         }
     }
 }
-Write-Status $(if ($brokenVk -eq 0 -and $overlayVk -eq 0) { 'OK' } else { 'WARN' }) ("Vulkan Implicit Layers: {0} overlay layer(s) active, {1} broken manifest(s)" -f $overlayVk, $brokenVk)
+Write-Status $(if ($brokenVk -eq 0 -and $overlayVk -eq 0) { 'OK' } else { 'WARN' }) ("Vulkan Implicit Layers (HKLM+HKCU): {0} overlay layer(s) active, {1} broken manifest(s)" -f $overlayVk, $brokenVk)
 
 # 8. Recent Event Log Red Flags (Last 7 Days)
 Write-Section "8. RECENT EVENT LOG RED FLAGS (Last 7 Days)"

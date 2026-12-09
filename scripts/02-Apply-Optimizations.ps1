@@ -3,6 +3,7 @@
     [switch]$SkipCacheClean,
     [switch]$KeepSteamOverlay,
     [switch]$KeepDiscordOverlay,
+    [switch]$KeepNvidiaOverlay,
     [switch]$OverlaysOnly,
     [switch]$NoAutoTask,
     [switch]$NoPause
@@ -10,14 +11,17 @@
 
 <#
 .SYNOPSIS
-    Universal, 100% reversible Windows 10/11 gaming, low-latency & overlay-hook blocker.
+    Universal, 100% reversible Windows 10/11 gaming, low-latency & overlay-hook optimizer.
 .DESCRIPTION
     Works on any default Windows 10/11 PC (Desktop or Laptop, Ethernet or Wi-Fi,
     NVIDIA / AMD / Intel, G-SYNC / FreeSync / Fixed-Refresh).
-    Blocks overlay DLL hooks & Vulkan implicit layers universally across Steam, Discord,
-    Epic EOS, EA App/Origin, Ubisoft Connect, GOG Galaxy, Overwolf, SteelSeries Moments,
-    Medal, RTSS/CapFrameX, OBS, NVIDIA Overlay, and Xbox Game Bar/DVR — without deleting
-    any files. Saves a full rollback snapshot to backup-state.json for 1-click undo.
+    - Blocks overlay DLLs via NTFS Deny Read & Execute ACL (no files deleted, edited, or renamed).
+    - Blocks overlay & broken Vulkan Implicit Layers across HKLM + HKCU (64-bit & 32-bit).
+    - Registers a silent sign-in task with a 60-second delay (PT60S) so hooks stay blocked after
+      Steam/Discord/Epic/EA/Ubisoft startup or self-updates.
+    - Clears existing Fault Tolerant Heap (FTH) entries, cuts Steam WebHelper & Edge background
+      overhead, optimizes Ethernet/Wi-Fi & network stack, and auto-adds Defender game exclusions.
+    - Saves an exact rollback snapshot to backup-state.json for 1-click undo.
 #>
 
 if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -27,6 +31,7 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     if ($SkipCacheClean)     { $argList += " -SkipCacheClean" }
     if ($KeepSteamOverlay)   { $argList += " -KeepSteamOverlay" }
     if ($KeepDiscordOverlay) { $argList += " -KeepDiscordOverlay" }
+    if ($KeepNvidiaOverlay)  { $argList += " -KeepNvidiaOverlay" }
     if ($OverlaysOnly)       { $argList += " -OverlaysOnly" }
     if ($NoAutoTask)         { $argList += " -NoAutoTask" }
     if ($NoPause)            { $argList += " -NoPause" }
@@ -54,6 +59,7 @@ $backup = if (Test-Path $backupPath) {
         DisabledServices     = @()
         AddedDefenderPaths   = @()
         DisabledVulkanLayers = @()
+        AclBlockedDlls       = @()
         DisabledOverlayDlls  = @()
         DisabledUwpStartup   = @()
         ScheduledTaskName    = $null
@@ -65,8 +71,15 @@ $nicList = [System.Collections.ArrayList]@($backup.EthernetProps)
 $svcList = [System.Collections.ArrayList]@($backup.DisabledServices)
 $defList = [System.Collections.ArrayList]@($backup.AddedDefenderPaths)
 $vkList  = [System.Collections.ArrayList]@($backup.DisabledVulkanLayers)
-$dllList = [System.Collections.ArrayList]@($backup.DisabledOverlayDlls)
+$aclList = [System.Collections.ArrayList]@($(if ($backup.PSObject.Properties['AclBlockedDlls']) { $backup.AclBlockedDlls } else { @() }))
 $uwpList = [System.Collections.ArrayList]@($backup.DisabledUwpStartup)
+
+$everyoneSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0') # Everyone (locale-independent)
+$denyRxRule  = New-Object System.Security.AccessControl.FileSystemAccessRule(
+    $everyoneSid,
+    [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+    [System.Security.AccessControl.AccessControlType]::Deny
+)
 
 function Set-RegTracked($Path, $Name, $Value, $Type = 'DWord') {
     if (-not (Test-Path $Path)) { New-Item -Path $Path -Force | Out-Null }
@@ -85,28 +98,31 @@ function Ask-YesNo($Prompt, $DefaultAuto = $true) {
     return ([string]::IsNullOrWhiteSpace($ans) -or $ans -match '^[Yy]')
 }
 
-function Disable-OverlayDll($FullPath, $Label) {
+function Block-OverlayDllAcl($FullPath, $Label) {
     if (-not (Test-Path -LiteralPath $FullPath)) { return }
-    $disabledPath = "$FullPath.disabled"
     try {
-        # If a launcher update recreated the DLL while an old .disabled copy exists, replace the old .disabled copy
-        if (Test-Path -LiteralPath $disabledPath) {
-            Remove-Item -LiteralPath $disabledPath -Force -ErrorAction Stop
+        $acl = Get-Acl -LiteralPath $FullPath -ErrorAction Stop
+        $alreadyDenied = $acl.Access | Where-Object {
+            $_.AccessControlType -eq 'Deny' -and
+            $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]) -eq $everyoneSid -and
+            ($_.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::ReadAndExecute) -eq [System.Security.AccessControl.FileSystemRights]::ReadAndExecute
         }
-        Rename-Item -LiteralPath $FullPath -NewName "$(Split-Path $FullPath -Leaf).disabled" -ErrorAction Stop
-        if (-not ($dllList | Where-Object { $_.OriginalPath -eq $FullPath })) {
-            [void]$dllList.Add([PSCustomObject]@{ Label=$Label; OriginalPath=$FullPath; DisabledPath=$disabledPath })
+        if ($alreadyDenied) { return }
+        $acl.AddAccessRule($denyRxRule)
+        Set-Acl -LiteralPath $FullPath -AclObject $acl -ErrorAction Stop
+        if (-not ($aclList | Where-Object { $_.Path -eq $FullPath })) {
+            [void]$aclList.Add([PSCustomObject]@{ Label=$Label; Path=$FullPath })
         }
-        Write-Host ("  Blocked [{0}]: {1}" -f $Label, (Split-Path $FullPath -Leaf)) -ForegroundColor Green
+        Write-Host ("  ACL-Blocked [{0}]: {1}" -f $Label, (Split-Path $FullPath -Leaf)) -ForegroundColor Green
     } catch {
-        Write-Host ("  Locked  [{0}]: {1} (close app and re-run to block)" -f $Label, (Split-Path $FullPath -Leaf)) -ForegroundColor DarkYellow
+        Write-Host ("  Skipped     [{0}]: {1} ({2})" -f $Label, (Split-Path $FullPath -Leaf), $_.Exception.Message) -ForegroundColor DarkYellow
     }
 }
 
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host " Universal Windows 10/11 Gaming & Overlay-Hook Optimizer" -ForegroundColor Cyan
 Write-Host (" Detected: {0} | GPU: {1}" -f $(if ($isLaptop) { 'Laptop' } else { 'Desktop' }), $gpu.Name) -ForegroundColor Cyan
-Write-Host (" Mode: {0} | Rollback: backup-state.json" -f $(if ($Auto) { 'AUTO' } else { 'INTERACTIVE' })) -ForegroundColor Cyan
+Write-Host (" Mode: {0} | Rollback: backup-state.json" -f $(if ($OverlaysOnly) { 'OVERLAYS-ONLY (Auto-Guard)' } elseif ($Auto) { 'AUTO' } else { 'INTERACTIVE' })) -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
 if (-not $OverlaysOnly) {
@@ -121,7 +137,16 @@ if ($eth) {
     $backup.EthernetAdapter = $eth.Name
     Write-Host "  Active Ethernet: $($eth.Name) ($($eth.InterfaceDescription))" -ForegroundColor Gray
     $changedNic = $false
-    foreach ($prop in @('Energy-Efficient Ethernet', 'Advanced EEE', 'Green Ethernet', 'Power Saving Mode', 'Gigabit Lite')) {
+    $nicProps = @(
+        'Energy-Efficient Ethernet',
+        'Advanced EEE',
+        'Green Ethernet',
+        'Power Saving Mode',
+        'Gigabit Lite',
+        'DMA Coalescing',
+        'System Idle Power Saver'
+    )
+    foreach ($prop in $nicProps) {
         $cur = Get-NetAdapterAdvancedProperty -Name $eth.Name -DisplayName $prop -ErrorAction SilentlyContinue
         if ($cur -and $cur.DisplayValue -ne 'Disabled') {
             if (-not ($nicList | Where-Object { $_.DisplayName -eq $prop })) {
@@ -165,10 +190,12 @@ Set-RegTracked 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' 
 Write-Host "  TCP/UDP ports -> 49,151 | NetworkThrottling -> Off | Windows Update P2P -> Off" -ForegroundColor Green
 
 # ------------------------------------------------------------------
-# 3. Kernel, FTH, MMCSS & AC-Only Power Tweaks
+# 3. Kernel, FTH (Disable + Clear), MMCSS & Desktop AC Power Tweaks
 # ------------------------------------------------------------------
-Write-Host "`n[3/9] Applying Kernel, FTH, MMCSS & AC Power Tweaks..." -ForegroundColor Yellow
+Write-Host "`n[3/9] Applying Kernel, FTH, MMCSS & Power Tweaks..." -ForegroundColor Yellow
 Set-RegTracked 'HKLM:\SOFTWARE\Microsoft\FTH' 'Enabled' 0 'DWord'
+# Clear any games already shimmed by Fault Tolerant Heap immediately
+Start-Process rundll32.exe -ArgumentList 'fthsvc.dll,FthSysprepSpecialize' -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
 
 $mmcssPath = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
 $gamesTask = "$mmcssPath\Tasks\Games"
@@ -179,17 +206,22 @@ Set-RegTracked $gamesTask 'Scheduling Category' 'High' 'String'
 Set-RegTracked $gamesTask 'SFIO Priority' 'High' 'String'
 
 Set-RegTracked 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' 'HiberbootEnabled' 0 'DWord'
+Set-RegTracked 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' 'LongPathsEnabled' 1 'DWord'
 
-powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0 2>$null
-powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null
+# AC-only power tweaks (PCIe ASPM + USB Selective Suspend + USB 3 LPM Off on Desktops; never hurts laptop battery)
 powercfg /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR PROCTHROTTLEMAX 100 2>$null
+if (-not $isLaptop) {
+    powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0 2>$null
+    powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 0 2>$null
+    powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 0 2>$null
+}
 powercfg /setactive SCHEME_CURRENT 2>$null
-Write-Host "  FTH -> Off | MMCSS -> 10% + High Game Priority | Fast Startup -> Off | AC PCIe/USB Power Saving -> Off" -ForegroundColor Green
+Write-Host "  FTH -> Off & Cleared | MMCSS -> 10% + High | Fast Startup -> Off | Long Paths -> On" -ForegroundColor Green
 
 # ------------------------------------------------------------------
-# 4. Game Mode, Game Bar / DVR Off, Windowed Opt, VRR & Background Apps
+# 4. Game Mode, Game Bar/DVR, Steam WebHelper, Edge Background & VRR
 # ------------------------------------------------------------------
-Write-Host "`n[4/9] Configuring Game Mode, Game Bar/DVR, VRR & Background Apps..." -ForegroundColor Yellow
+Write-Host "`n[4/9] Configuring Game Mode, Game Bar/DVR, Steam WebHelper & Edge Background..." -ForegroundColor Yellow
 Set-RegTracked 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 0 'DWord'
 Set-RegTracked 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 0 'DWord'
 Set-RegTracked 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR' 0 'DWord'
@@ -198,15 +230,31 @@ Set-RegTracked 'HKCU:\Software\Microsoft\GameBar' 'ShowStartupPanel' 0 'DWord'
 Set-RegTracked 'HKCU:\Software\Microsoft\GameBar' 'UseNexusForGameBarEnabled' 0 'DWord'
 Set-RegTracked 'HKCU:\Software\Microsoft\Lighting' 'AmbientLightingEnabled' 0 'DWord'
 Set-RegTracked 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize' 'StartupDelayInMSec' 0 'DWord'
+Set-RegTracked 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Serialize' 'WaitForIdleState' 0 'DWord'
+Set-RegTracked 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' 'ShouldPrelaunchFileExplorer' 0 'DWord'
 Set-RegTracked 'HKCU:\Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications' 'GlobalUserDisabled' 1 'DWord'
 
-# Disable NVIDIA In-Game Overlay / ShadowPlay hook cleanly via Registry (if present)
+# Steam WebHelper: disable GPU/hardware acceleration (keeps Store, Library & Chat working, cuts CPU/VRAM bloat)
+if (Test-Path 'HKCU:\Software\Valve\Steam') {
+    Set-RegTracked 'HKCU:\Software\Valve\Steam' 'GPUAccelWebViewsV3' 0 'DWord'
+    Set-RegTracked 'HKCU:\Software\Valve\Steam' 'H264HWAccel' 0 'DWord'
+    Set-RegTracked 'HKCU:\Software\Valve\Steam' 'SmoothScrollWebViews' 0 'DWord'
+}
+
+# Microsoft Edge: disable background mode & startup boost via Recommended policy (keeps Secure DNS on Automatic)
+$edgeRec = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\Recommended'
+Set-RegTracked $edgeRec 'BackgroundModeEnabled' 0 'DWord'
+Set-RegTracked $edgeRec 'StartupBoostEnabled' 0 'DWord'
+Set-RegTracked $edgeRec 'DnsOverHttpsMode' 'automatic' 'String'
+
+# NVIDIA ShadowPlay toggle via Registry (if not kept)
 $nvSpPath = 'HKCU:\Software\NVIDIA Corporation\Global\ShadowPlay\NVSPCAPS'
-if (Test-Path $nvSpPath) {
+if (-not $KeepNvidiaOverlay -and (Test-Path $nvSpPath)) {
     Set-RegTracked $nvSpPath 'IsShadowPlayEnabled' ([byte[]](0,0,0,0)) 'Binary'
     Set-RegTracked $nvSpPath 'IsShadowPlayEnabledUser' ([byte[]](0,0,0,0)) 'Binary'
 }
 
+# Optimizations for Windowed Games & VRR
 $gpuPrefPath = 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences'
 $curGlobal = (Get-ItemProperty $gpuPrefPath -Name 'DirectXUserGlobalSettings' -ErrorAction SilentlyContinue).DirectXUserGlobalSettings
 if (-not $curGlobal) { $curGlobal = 'VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;' }
@@ -219,24 +267,28 @@ Set-RegTracked $gpuPrefPath 'DirectXUserGlobalSettings' $curGlobal 'String'
 if ($gpu.Name -match 'RTX [2345]\d{3}|RX [679]\d{3}') {
     Set-RegTracked 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2 'DWord'
 }
-Write-Host "  Game Bar/DVR -> Off | Game Mode -> On | Windowed Flip Opt -> On | Background Store Apps -> Off" -ForegroundColor Green
+Write-Host "  Game Bar/DVR -> Off | Steam WebHelper HW Accel -> Off | Edge Background -> Off | Windowed Opt -> On" -ForegroundColor Green
 } # end if (-not $OverlaysOnly)
 
 # ------------------------------------------------------------------
-# 5. Universal Overlay Hook Blocker (DirectX / OpenGL DLLs — 100% Reversible)
+# 5. Universal Overlay Hook Blocker (NTFS Deny Read & Execute ACL — Zero Files Renamed/Deleted!)
 # ------------------------------------------------------------------
-Write-Host "`n[5/9] Blocking Third-Party Overlay DLL Hooks (Universal Set)..." -ForegroundColor Yellow
-$dllCountBefore = $dllList.Count
+Write-Host "`n[5/9] Blocking Third-Party Overlay DLL Hooks via ACL (Universal Set)..." -ForegroundColor Yellow
+$aclCountBefore = $aclList.Count
 
-# 5a. Steam Overlay
-if (-not $KeepSteamOverlay) {
-    $steamPaths = @('C:\Program Files (x86)\Steam', 'C:\Program Files\Steam')
-    $steamReg = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -Name 'SteamPath' -ErrorAction SilentlyContinue).SteamPath
-    if ($steamReg) { $steamPaths += ($steamReg -replace '/','\') }
-    foreach ($sp in ($steamPaths | Select-Object -Unique)) {
-        Disable-OverlayDll (Join-Path $sp 'GameOverlayRenderer.dll') 'Steam Overlay'
-        Disable-OverlayDll (Join-Path $sp 'GameOverlayRenderer64.dll') 'Steam Overlay'
+# 5a. Steam Overlay + Steam Fossilize DLLs
+$steamPaths = @('C:\Program Files (x86)\Steam', 'C:\Program Files\Steam')
+$steamReg = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -Name 'SteamPath' -ErrorAction SilentlyContinue).SteamPath
+if ($steamReg) { $steamPaths += ($steamReg -replace '/','\') }
+foreach ($sp in ($steamPaths | Select-Object -Unique)) {
+    if (-not $KeepSteamOverlay) {
+        Block-OverlayDllAcl (Join-Path $sp 'GameOverlayRenderer.dll') 'Steam Overlay'
+        Block-OverlayDllAcl (Join-Path $sp 'GameOverlayRenderer64.dll') 'Steam Overlay'
+        Block-OverlayDllAcl (Join-Path $sp 'SteamOverlayVulkanLayer.dll') 'Steam Overlay Vulkan'
+        Block-OverlayDllAcl (Join-Path $sp 'SteamOverlayVulkanLayer64.dll') 'Steam Overlay Vulkan'
     }
+    Block-OverlayDllAcl (Join-Path $sp 'VkLayer_steam_fossilize.dll') 'Steam Fossilize'
+    Block-OverlayDllAcl (Join-Path $sp 'VkLayer_steam_fossilize64.dll') 'Steam Fossilize'
 }
 
 # 5b. Discord Overlay (Stable, PTB, Canary, Development)
@@ -244,85 +296,99 @@ if (-not $KeepDiscordOverlay) {
     foreach ($dFlavor in @('Discord', 'DiscordPTB', 'DiscordCanary', 'DiscordDevelopment')) {
         $dBase = Join-Path $env:LOCALAPPDATA $dFlavor
         if (Test-Path $dBase) {
-            Get-ChildItem -Path $dBase -Filter 'DiscordHook*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-                Disable-OverlayDll $_.FullName "$dFlavor Overlay"
+            Get-ChildItem -Path $dBase -Include 'DiscordHook*.dll','DiscordOverlay.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+                Block-OverlayDllAcl $_.FullName "$dFlavor Overlay"
             }
         }
     }
 }
 
-# 5c. Epic Online Services (EOS) Overlay
+# 5c. NVIDIA Capture Overlay DLL (loads even when NVIDIA Overlay is switched off; keeps DLSS/Reflex/G-SYNC intact)
+if (-not $KeepNvidiaOverlay) {
+    Block-OverlayDllAcl "$env:WINDIR\System32\nvspcap64.dll" 'NVIDIA Capture Overlay'
+    Block-OverlayDllAcl "$env:WINDIR\SysWOW64\nvspcap.dll"   'NVIDIA Capture Overlay'
+}
+
+# 5d. AMD Capture DLL (loads even when AMD Overlay is off; keeps FSR/Anti-Lag/FreeSync intact)
+Block-OverlayDllAcl "$env:WINDIR\System32\amddvr64.dll" 'AMD Capture Overlay'
+
+# 5e. Epic Online Services (EOS) Overlay
 foreach ($eosRoot in @('C:\Program Files (x86)\Epic Games\Epic Online Services', 'C:\ProgramData\Epic\EpicOnlineServices')) {
     if (Test-Path $eosRoot) {
         Get-ChildItem -Path $eosRoot -Include 'EOSOVH-Win64-Shipping.dll','EOSOVH-Win32-Shipping.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-            Disable-OverlayDll $_.FullName 'Epic EOS Overlay'
+            Block-OverlayDllAcl $_.FullName 'Epic EOS Overlay'
         }
     }
 }
 
-# 5d. EA App / Origin In-Game Overlay (IGO)
+# 5f. EA App / Origin Overlay (IGO)
 foreach ($eaRoot in @('C:\Program Files\Electronic Arts\EA Desktop\EA Desktop', 'C:\Program Files (x86)\Origin')) {
     if (Test-Path $eaRoot) {
-        Disable-OverlayDll (Join-Path $eaRoot 'IGO64.dll') 'EA/Origin Overlay'
-        Disable-OverlayDll (Join-Path $eaRoot 'IGO32.dll') 'EA/Origin Overlay'
+        Block-OverlayDllAcl (Join-Path $eaRoot 'IGO64.dll') 'EA/Origin Overlay'
+        Block-OverlayDllAcl (Join-Path $eaRoot 'IGO32.dll') 'EA/Origin Overlay'
     }
 }
 
-# 5e. Ubisoft Connect Overlay
+# 5g. Ubisoft Connect Overlay
 foreach ($ubiRoot in @('C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher', 'C:\Program Files\Ubisoft\Ubisoft Game Launcher')) {
     if (Test-Path $ubiRoot) {
-        Disable-OverlayDll (Join-Path $ubiRoot 'overlay64.dll') 'Ubisoft Overlay'
-        Disable-OverlayDll (Join-Path $ubiRoot 'overlay.dll') 'Ubisoft Overlay'
+        Block-OverlayDllAcl (Join-Path $ubiRoot 'overlay64.dll') 'Ubisoft Overlay'
+        Block-OverlayDllAcl (Join-Path $ubiRoot 'overlay32.dll') 'Ubisoft Overlay'
+        Block-OverlayDllAcl (Join-Path $ubiRoot 'overlay.dll')   'Ubisoft Overlay'
     }
 }
 
-# 5f. GOG Galaxy Overlay
+# 5h. GOG Galaxy Overlay
 foreach ($gogRoot in @('C:\ProgramData\GOG.com\Galaxy\redists\overlay', 'C:\Program Files (x86)\GOG Galaxy')) {
     if (Test-Path $gogRoot) {
-        Get-ChildItem -Path $gogRoot -Include 'GalaxyOverlay*.dll','OverlayInjector*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-            Disable-OverlayDll $_.FullName 'GOG Galaxy Overlay'
+        Get-ChildItem -Path $gogRoot -Include 'GalaxyOverlay*.dll','OverlayInjector*.dll','overlay_mediator_*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Block-OverlayDllAcl $_.FullName 'GOG Galaxy Overlay'
         }
     }
 }
 
-# 5g. Overwolf / CurseForge / Outplayed / Porofessor Overlay
+# 5i. Overwolf / CurseForge / Outplayed / Porofessor
 foreach ($owRoot in @('C:\Program Files (x86)\Overwolf', 'C:\Program Files\Overwolf')) {
     if (Test-Path $owRoot) {
-        Get-ChildItem -Path $owRoot -Include 'OWClient.dll','OWExplorer*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-            Disable-OverlayDll $_.FullName 'Overwolf Overlay'
+        Get-ChildItem -Path $owRoot -Include 'OWClient.dll','OWExplorer*.dll','ow-graphics-hook*.dll','ow-vulkan-overlay*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Block-OverlayDllAcl $_.FullName 'Overwolf Overlay'
         }
     }
 }
 
-# 5h. SteelSeries GG / Moments Capture Hooks
+# 5j. SteelSeries Moments / Medal.tv
 foreach ($ssRoot in @('C:\Program Files\SteelSeries\GG', 'C:\Program Files (x86)\SteelSeries\GG')) {
     if (Test-Path $ssRoot) {
         Get-ChildItem -Path $ssRoot -Include 'SteelSeriesCapture*.dll','MomentsCapture*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-            Disable-OverlayDll $_.FullName 'SteelSeries Capture'
+            Block-OverlayDllAcl $_.FullName 'SteelSeries Capture'
         }
     }
 }
-
-# 5i. Medal.tv Capture Hooks
 $medalRoot = Join-Path $env:LOCALAPPDATA 'Medal'
 if (Test-Path $medalRoot) {
-    Get-ChildItem -Path $medalRoot -Filter 'medal-hook*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-        Disable-OverlayDll $_.FullName 'Medal.tv Hook'
+    Get-ChildItem -Path $medalRoot -Include 'medal-hook*.dll','medal-vulkan*.dll' -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+        Block-OverlayDllAcl $_.FullName 'Medal.tv Hook'
     }
 }
 
-if ($dllList.Count -eq $dllCountBefore) {
-    Write-Host "  No unblocked third-party overlay DLLs found (or already blocked)." -ForegroundColor Gray
+if ($aclList.Count -eq $aclCountBefore) {
+    Write-Host "  All detected third-party overlay DLLs are already ACL-blocked." -ForegroundColor Gray
 }
 
 # ------------------------------------------------------------------
-# 6. Universal Vulkan Implicit Layer Blocker (Overlays + Broken Layers)
+# 6. Universal Vulkan Implicit Layer Blocker (HKLM + HKCU, 64-bit & 32-bit)
 # ------------------------------------------------------------------
-Write-Host "`n[6/9] Blocking Vulkan Overlay & Broken Implicit Layers..." -ForegroundColor Yellow
-$vkOverlayPattern = 'SteamOverlayVulkanLayer|SteamFossilizeVulkanLayer|EOSOverlayVkLayer|Discord.*Vulkan|Overwolf|obs-vulkan|cfx_osd_vklayer|RTSSVkLayer|GalaxyOverlay|IGO|Ubisoft|SteelSeries|Medal|bdcamvk|Mirillis|ReShade'
+Write-Host "`n[6/9] Blocking Vulkan Overlay & Broken Implicit Layers (All 4 Hives)..." -ForegroundColor Yellow
+$vkOverlayPattern = 'SteamOverlayVulkanLayer|SteamFossilizeVulkanLayer|EOSOverlayVkLayer|Discord.*Vulkan|Overwolf|obs-vulkan|cfx_osd_vklayer|RTSSVkLayer|GalaxyOverlay|galaxy_overlay|IGO|Ubisoft|SteelSeries|Medal|bdcamvk|Mirillis|Razer|Precision X1'
 $vkBlocked = 0
 
-foreach ($vkKey in @('HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers', 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers')) {
+$vkHives = @(
+    'HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers',
+    'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers',
+    'HKCU:\SOFTWARE\Khronos\Vulkan\ImplicitLayers',
+    'HKCU:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers'
+)
+foreach ($vkKey in $vkHives) {
     if (Test-Path $vkKey) {
         foreach ($propName in (Get-Item $vkKey).Property) {
             $val = (Get-ItemProperty $vkKey -Name $propName -ErrorAction SilentlyContinue).$propName
@@ -385,9 +451,9 @@ foreach ($dir in $gameDirs) {
 }
 
 # ------------------------------------------------------------------
-# 8. Telemetry Services & Known High-CPU Peripheral Auto-Start
+# 8. Telemetry Services, DiagTrack Boot Logger & High-CPU Bloat
 # ------------------------------------------------------------------
-Write-Host "`n[8/9] Disabling Windows Telemetry & Known CPU-Spin Bloat..." -ForegroundColor Yellow
+Write-Host "`n[8/9] Disabling Windows Telemetry, Boot Logger & Known CPU-Spin Bloat..." -ForegroundColor Yellow
 foreach ($svcName in @('DiagTrack', 'dmwappushservice')) {
     $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
     if ($svc) {
@@ -402,6 +468,9 @@ foreach ($svcName in @('DiagTrack', 'dmwappushservice')) {
         }
     }
 }
+# Stop DiagTrack ETW boot logger from starting at kernel boot
+$etwKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\WMI\Autologger\AutoLogger-Diagtrack-Listener'
+if (Test-Path $etwKey) { Set-RegTracked $etwKey 'Start' 0 'DWord' }
 
 $ngKeys = Get-ChildItem 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData' -ErrorAction SilentlyContinue |
     Where-Object { $_.PSChildName -match 'HyperX|NGenuity' } |
@@ -447,19 +516,21 @@ if (-not $SkipCacheClean -and (Ask-YesNo "  Clean %TEMP% and GPU/DirectX shader 
     Write-Host ("  Total cache freed: {0:N2} GB" -f $totalFreed) -ForegroundColor Green
 }
 
-# Register silent sign-in Scheduled Task so overlay hooks stay blocked even after Steam/Discord/launcher updates
+# Register silent sign-in task with 60-second delay (PT60S) so launchers finish booting/updating first
 if (-not $NoAutoTask) {
     $taskName = 'PCGamingOpt-OverlayGuard'
     $taskArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -OverlaysOnly -NoPause"
     if ($KeepSteamOverlay)   { $taskArgs += " -KeepSteamOverlay" }
     if ($KeepDiscordOverlay) { $taskArgs += " -KeepDiscordOverlay" }
+    if ($KeepNvidiaOverlay)  { $taskArgs += " -KeepNvidiaOverlay" }
     try {
-        $action   = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
-        $trigger  = New-ScheduledTaskTrigger -AtLogOn
-        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+        $action       = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
+        $trigger      = New-ScheduledTaskTrigger -AtLogOn
+        $trigger.Delay = 'PT60S'
+        $settings     = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
         Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -RunLevel Highest -Force -ErrorAction Stop | Out-Null
         $backup | Add-Member -NotePropertyName 'ScheduledTaskName' -NotePropertyValue $taskName -Force
-        Write-Host "`n[Auto-Guard] Registered silent sign-in task '$taskName' (re-blocks overlays after launcher updates)." -ForegroundColor Green
+        Write-Host "`n[Auto-Guard] Registered silent sign-in task '$taskName' (runs 60s after login)." -ForegroundColor Green
     } catch {
         Write-Host "`n[Auto-Guard] Could not register sign-in task: $($_.Exception.Message)" -ForegroundColor DarkYellow
     }
@@ -472,7 +543,7 @@ $backup.EthernetProps        = @($nicList)
 $backup.DisabledServices     = @($svcList)
 $backup.AddedDefenderPaths   = @($defList)
 $backup.DisabledVulkanLayers = @($vkList)
-$backup.DisabledOverlayDlls  = @($dllList)
+$backup | Add-Member -NotePropertyName 'AclBlockedDlls' -NotePropertyValue @($aclList) -Force
 $backup.DisabledUwpStartup   = @($uwpList)
 $backup | ConvertTo-Json -Depth 6 | Set-Content -Path $backupPath -Encoding UTF8
 

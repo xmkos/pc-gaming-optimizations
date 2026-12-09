@@ -76,6 +76,24 @@ if (Test-Path $backupPath) {
         Unregister-ScheduledTask -TaskName $tName -Confirm:$false -ErrorAction SilentlyContinue
         Write-Host "  Removed sign-in task '$tName'." -ForegroundColor Green
     }
+    $everyoneSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0')
+    $denyRxRule  = New-Object System.Security.AccessControl.FileSystemAccessRule(
+        $everyoneSid,
+        [System.Security.AccessControl.FileSystemRights]::ReadAndExecute,
+        [System.Security.AccessControl.AccessControlType]::Deny
+    )
+    if ($b.PSObject.Properties['AclBlockedDlls']) {
+        foreach ($item in $b.AclBlockedDlls) {
+            if (Test-Path -LiteralPath $item.Path) {
+                try {
+                    $acl = Get-Acl -LiteralPath $item.Path -ErrorAction Stop
+                    $acl.RemoveAccessRuleAll($denyRxRule)
+                    Set-Acl -LiteralPath $item.Path -AclObject $acl -ErrorAction Stop
+                    Write-Host ("  Unblocked ACL [{0}]: {1}" -f $item.Label, (Split-Path $item.Path -Leaf)) -ForegroundColor Green
+                } catch {}
+            }
+        }
+    }
     foreach ($dll in $b.DisabledOverlayDlls) {
         if (Test-Path -LiteralPath $dll.DisabledPath) {
             Rename-Item -LiteralPath $dll.DisabledPath -NewName (Split-Path $dll.OriginalPath -Leaf) -ErrorAction SilentlyContinue
@@ -109,6 +127,7 @@ netsh int ipv4 set dynamicport tcp start=49152 num=16384 | Out-Null
 netsh int ipv4 set dynamicport udp start=49152 num=16384 | Out-Null
 powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 1 2>$null
 powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 1 2>$null
+powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 d4e98f31-5ffe-4ce1-be31-1b38b384c009 1 2>$null
 powercfg /setacvalueindex SCHEME_CURRENT 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a 1 2>$null
 powercfg /setactive SCHEME_CURRENT 2>$null
 Write-Host "  Restored defaults." -ForegroundColor Green
