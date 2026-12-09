@@ -7,6 +7,8 @@
     Makes ZERO changes to your system.
 #>
 
+param([switch]$NoPause)
+
 $ErrorActionPreference = 'SilentlyContinue'
 
 function Write-Section($Title) {
@@ -123,3 +125,4 @@ $pingOut = ping -n 10 1.1.1.1 | Select-String -Pattern 'Lost|Minimum'
 $pingOut | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
 
 Write-Host "`nDiagnostics complete." -ForegroundColor Cyan
+if (-not $NoPause) { Read-Host "Press Enter to close" }

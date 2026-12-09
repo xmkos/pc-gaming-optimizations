@@ -1,4 +1,3 @@
-#Requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Applies safe, 100% reversible network, port, and cache optimizations for Windows 10/11 gaming.
@@ -9,6 +8,12 @@
     4. Optionally cleans safe %TEMP%, NVIDIA DXCache, and Windows D3DSCache folders.
     Leaves HAGS untouched so RTX 40/50 DLSS Frame Generation keeps working.
 #>
+
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host "Requesting Administrator privileges..." -ForegroundColor Yellow
+    Start-Process powershell.exe -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
+    exit
+}
 
 $ErrorActionPreference = 'Continue'
 
