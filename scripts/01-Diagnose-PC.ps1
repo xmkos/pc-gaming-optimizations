@@ -97,7 +97,7 @@ $tcpPorts = (netsh int ipv4 show dynamicport tcp | Select-String 'Number of Port
 $udpPorts = (netsh int ipv4 show dynamicport udp | Select-String 'Number of Ports').ToString().Split(':')[-1].Trim()
 $doMode   = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization').DODownloadMode
 Write-Status $(if ([int]$tcpPorts -ge 30000 -and [int]$udpPorts -ge 30000) { 'OK' } else { 'WARN' }) ("IPv4 Dynamic Port Range: TCP={0}, UDP={1} (recommended: 49151)" -f $tcpPorts, $udpPorts)
-Write-Status $(if ($doMode -eq 0) { 'OK' } else { 'WARN' }) ("Windows Update P2P (Delivery Optimization): {0} (0=Off [prevents upload ping spikes])" -f $(if ($null -ne $doMode) { $doMode } else { 'Default/On' }))
+Write-Status $(if ($doMode -eq 0 -or $doMode -eq 99) { 'OK' } else { 'WARN' }) ("Windows Update P2P (Delivery Optimization): {0} (0 or 99=No P2P)" -f $(if ($null -ne $doMode) { $doMode } else { 'Default/On' }))
 
 # 5. Windows Kernel, Gaming & Graphics Tweaks
 Write-Section "5. WINDOWS GAMING, KERNEL & GRAPHICS SETTINGS"
@@ -246,8 +246,31 @@ foreach ($vkKey in @(
 }
 Write-Status $(if ($brokenVk -eq 0 -and $overlayVk -eq 0) { 'OK' } else { 'WARN' }) ("Vulkan Implicit Layers (HKLM+HKCU): {0} overlay layer(s) active, {1} broken manifest(s)" -f $overlayVk, $brokenVk)
 
-# 8. Recent Event Log Red Flags (Last 7 Days)
-Write-Section "8. RECENT EVENT LOG RED FLAGS (Last 7 Days)"
+# 8. Mouse, USB/HID, PCIe MSI-Mode & Storage I/O
+Write-Section "8. MOUSE, USB/HID, PCIe MSI-MODE & STORAGE I/O"
+$mSpeed = (Get-ItemProperty 'HKCU:\Control Panel\Mouse').MouseSpeed
+Write-Status $(if ($mSpeed -eq '0') { 'OK' } else { 'WARN' }) ("Mouse Enhance Pointer Precision: {0} (0=Off [1:1 gaming], 1=On)" -f $mSpeed)
+
+if (-not $isLaptop) {
+    $usbSleepCount = (Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable | Where-Object { $_.Enable -eq $true -and $_.InstanceName -match '^USB\\(ROOT_HUB|VID_)' }).Count
+    $epmCount = (Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^USB\\VID_' } | Where-Object {
+        (Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters" -Name 'EnhancedPowerManagementEnabled' -ErrorAction SilentlyContinue).EnhancedPowerManagementEnabled -eq 1
+    }).Count
+    Write-Status $(if ($usbSleepCount -eq 0 -and $epmCount -eq 0) { 'OK' } else { 'WARN' }) ("USB/HID Power-Saving (Desktop): {0} hub/device sleep flag(s), {1} HID EnhancedPowerMgmt active" -f $usbSleepCount, $epmCount)
+}
+
+$msiOff = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^PCI\\' -and $_.Class -in 'Display','USB','Net','SCSIAdapter' } | Where-Object {
+    $mp = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+    (Test-Path $mp) -and ((Get-ItemProperty $mp -Name 'MSISupported' -ErrorAction SilentlyContinue).MSISupported -eq 0)
+})
+Write-Status $(if ($msiOff.Count -eq 0) { 'OK' } else { 'WARN' }) ("PCIe MSI Mode (GPU/USB/NIC/NVMe): {0}" -f $(if ($msiOff.Count -eq 0) { 'All Enabled' } else { "$($msiOff.Count) device(s) using legacy IRQ" }))
+
+$laText = (fsutil behavior query DisableLastAccess) -join ' '
+$laOk = ($laText -match 'DisableLastAccess\s*=\s*[13]')
+Write-Status $(if ($laOk) { 'OK' } else { 'WARN' }) ("NTFS Last-Access Writes: {0}" -f $(if ($laOk) { 'Disabled (optimal for SSDs)' } else { 'Enabled (extra SSD writes on reads)' }))
+
+# 9. Recent Event Log Red Flags (Last 7 Days)
+Write-Section "9. RECENT EVENT LOG RED FLAGS (Last 7 Days)"
 $since = (Get-Date).AddDays(-7)
 $events = Get-WinEvent -FilterHashtable @{LogName='System'; StartTime=$since; Level=1,2,3}
 $checks = @(
@@ -265,8 +288,8 @@ foreach ($c in $checks) {
     }
 }
 
-# 9. Ping Stability Test
-Write-Section "9. PING STABILITY TEST (10 packets to 1.1.1.1)"
+# 10. Ping Stability Test
+Write-Section "10. PING STABILITY TEST (10 packets to 1.1.1.1)"
 ping -n 10 1.1.1.1 | Select-String -Pattern 'Lost|Minimum' | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
 
 Write-Host "`nDiagnostics complete." -ForegroundColor Cyan

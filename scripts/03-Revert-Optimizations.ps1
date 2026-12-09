@@ -109,6 +109,21 @@ if (Test-Path $backupPath) {
         Write-Host "  Restored UWP startup task." -ForegroundColor Green
     }
 
+    if ($b.PSObject.Properties['UsbPowerBackup'] -and $b.UsbPowerBackup.Count -gt 0) {
+        $restoredUsb = 0
+        Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue | Where-Object {
+            $b.UsbPowerBackup -contains $_.InstanceName
+        } | ForEach-Object {
+            try { Set-CimInstance -InputObject $_ -Property @{ Enable = $true } -ErrorAction Stop; $restoredUsb++ } catch {}
+        }
+        Write-Host ("  Restored USB hub/device power management ({0} device(s))." -f $restoredUsb) -ForegroundColor Green
+    }
+
+    if ($b.PSObject.Properties['OldDisableLastAccess'] -and $null -ne $b.OldDisableLastAccess) {
+        fsutil behavior set disablelastaccess $b.OldDisableLastAccess | Out-Null
+        Write-Host ("  Restored NTFS DisableLastAccess -> {0}." -f $b.OldDisableLastAccess) -ForegroundColor Green
+    }
+
     Remove-Item $backupPath -Force -ErrorAction SilentlyContinue
 } else {
     Write-Host "No backup-state.json found — restoring standard Windows defaults..." -ForegroundColor DarkYellow

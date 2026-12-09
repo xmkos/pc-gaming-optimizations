@@ -62,6 +62,8 @@ $backup = if (Test-Path $backupPath) {
         AclBlockedDlls       = @()
         DisabledOverlayDlls  = @()
         DisabledUwpStartup   = @()
+        UsbPowerBackup       = @()
+        OldDisableLastAccess = $null
         ScheduledTaskName    = $null
     }
 }
@@ -73,6 +75,7 @@ $defList = [System.Collections.ArrayList]@($backup.AddedDefenderPaths)
 $vkList  = [System.Collections.ArrayList]@($backup.DisabledVulkanLayers)
 $aclList = [System.Collections.ArrayList]@($(if ($backup.PSObject.Properties['AclBlockedDlls']) { $backup.AclBlockedDlls } else { @() }))
 $uwpList = [System.Collections.ArrayList]@($backup.DisabledUwpStartup)
+$usbList = [System.Collections.ArrayList]@($(if ($backup.PSObject.Properties['UsbPowerBackup']) { $backup.UsbPowerBackup } else { @() }))
 
 $everyoneSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-1-0') # Everyone (locale-independent)
 $denyRxRule  = New-Object System.Security.AccessControl.FileSystemAccessRule(
@@ -129,7 +132,7 @@ if (-not $OverlaysOnly) {
 # ------------------------------------------------------------------
 # 1. Network Adapter Tweaks (Adapts to Ethernet OR Wi-Fi)
 # ------------------------------------------------------------------
-Write-Host "`n[1/9] Optimizing Active Network Adapter..." -ForegroundColor Yellow
+Write-Host "`n[1/10] Optimizing Active Network Adapter..." -ForegroundColor Yellow
 $eth  = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'TAP|VPN|Virtual|Hyper-V|Loopback|Wi-Fi|Wireless' } | Select-Object -First 1
 $wifi = Get-NetAdapter | Where-Object { $_.Name -match 'Wi-Fi' -or $_.InterfaceDescription -match 'Wi-Fi|Wireless' } | Select-Object -First 1
 
@@ -182,7 +185,7 @@ if ($eth) {
 # ------------------------------------------------------------------
 # 2. Network Stack: Ephemeral Ports, NetworkThrottling & Update P2P Off
 # ------------------------------------------------------------------
-Write-Host "`n[2/9] Expanding Ephemeral Ports & Stopping Windows Update P2P..." -ForegroundColor Yellow
+Write-Host "`n[2/10] Expanding Ephemeral Ports & Stopping Windows Update P2P..." -ForegroundColor Yellow
 netsh int ipv4 set dynamicport tcp start=16384 num=49151 | Out-Null
 netsh int ipv4 set dynamicport udp start=16384 num=49151 | Out-Null
 Set-RegTracked 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' 'NetworkThrottlingIndex' 0xFFFFFFFF 'DWord'
@@ -192,7 +195,7 @@ Write-Host "  TCP/UDP ports -> 49,151 | NetworkThrottling -> Off | Windows Updat
 # ------------------------------------------------------------------
 # 3. Kernel, FTH (Disable + Clear), MMCSS & Desktop AC Power Tweaks
 # ------------------------------------------------------------------
-Write-Host "`n[3/9] Applying Kernel, FTH, MMCSS & Power Tweaks..." -ForegroundColor Yellow
+Write-Host "`n[3/10] Applying Kernel, FTH, MMCSS & Power Tweaks..." -ForegroundColor Yellow
 Set-RegTracked 'HKLM:\SOFTWARE\Microsoft\FTH' 'Enabled' 0 'DWord'
 # Clear any games already shimmed by Fault Tolerant Heap immediately
 Start-Process rundll32.exe -ArgumentList 'fthsvc.dll,FthSysprepSpecialize' -Wait -WindowStyle Hidden -ErrorAction SilentlyContinue
@@ -221,7 +224,7 @@ Write-Host "  FTH -> Off & Cleared | MMCSS -> 10% + High | Fast Startup -> Off |
 # ------------------------------------------------------------------
 # 4. Game Mode, Game Bar/DVR, Steam WebHelper, Edge Background & VRR
 # ------------------------------------------------------------------
-Write-Host "`n[4/9] Configuring Game Mode, Game Bar/DVR, Steam WebHelper & Edge Background..." -ForegroundColor Yellow
+Write-Host "`n[4/10] Configuring Game Mode, Game Bar/DVR, Steam WebHelper & Edge Background..." -ForegroundColor Yellow
 Set-RegTracked 'HKCU:\System\GameConfigStore' 'GameDVR_Enabled' 0 'DWord'
 Set-RegTracked 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR' 'AppCaptureEnabled' 0 'DWord'
 Set-RegTracked 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\GameDVR' 'AllowGameDVR' 0 'DWord'
@@ -273,7 +276,7 @@ Write-Host "  Game Bar/DVR -> Off | Steam WebHelper HW Accel -> Off | Edge Backg
 # ------------------------------------------------------------------
 # 5. Universal Overlay Hook Blocker (NTFS Deny Read & Execute ACL — Zero Files Renamed/Deleted!)
 # ------------------------------------------------------------------
-Write-Host "`n[5/9] Blocking Third-Party Overlay DLL Hooks via ACL (Universal Set)..." -ForegroundColor Yellow
+Write-Host "`n[5/10] Blocking Third-Party Overlay DLL Hooks via ACL (Universal Set)..." -ForegroundColor Yellow
 $aclCountBefore = $aclList.Count
 
 # 5a. Steam Overlay + Steam Fossilize DLLs
@@ -378,7 +381,7 @@ if ($aclList.Count -eq $aclCountBefore) {
 # ------------------------------------------------------------------
 # 6. Universal Vulkan Implicit Layer Blocker (HKLM + HKCU, 64-bit & 32-bit)
 # ------------------------------------------------------------------
-Write-Host "`n[6/9] Blocking Vulkan Overlay & Broken Implicit Layers (All 4 Hives)..." -ForegroundColor Yellow
+Write-Host "`n[6/10] Blocking Vulkan Overlay & Broken Implicit Layers (All 4 Hives)..." -ForegroundColor Yellow
 $vkOverlayPattern = 'SteamOverlayVulkanLayer|SteamFossilizeVulkanLayer|EOSOverlayVkLayer|Discord.*Vulkan|Overwolf|obs-vulkan|cfx_osd_vklayer|RTSSVkLayer|GalaxyOverlay|galaxy_overlay|IGO|Ubisoft|SteelSeries|Medal|bdcamvk|Mirillis|Razer|Precision X1'
 $vkBlocked = 0
 
@@ -416,7 +419,7 @@ if (-not $OverlaysOnly) {
 # ------------------------------------------------------------------
 # 7. Auto-Detected Windows Defender Exclusions for Game Libraries
 # ------------------------------------------------------------------
-Write-Host "`n[7/9] Auto-Detecting Game Libraries for Windows Defender Exclusions..." -ForegroundColor Yellow
+Write-Host "`n[7/10] Auto-Detecting Game Libraries for Windows Defender Exclusions..." -ForegroundColor Yellow
 $gameDirs = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 
 foreach ($vdf in @('C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf', 'C:\Program Files\Steam\steamapps\libraryfolders.vdf')) {
@@ -453,7 +456,7 @@ foreach ($dir in $gameDirs) {
 # ------------------------------------------------------------------
 # 8. Telemetry Services, DiagTrack Boot Logger & High-CPU Bloat
 # ------------------------------------------------------------------
-Write-Host "`n[8/9] Disabling Windows Telemetry, Boot Logger & Known CPU-Spin Bloat..." -ForegroundColor Yellow
+Write-Host "`n[8/10] Disabling Windows Telemetry, Boot Logger & Known CPU-Spin Bloat..." -ForegroundColor Yellow
 foreach ($svcName in @('DiagTrack', 'dmwappushservice')) {
     $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
     if ($svc) {
@@ -487,9 +490,89 @@ foreach ($k in $ngKeys) {
 }
 
 # ------------------------------------------------------------------
-# 9. Safe Temp & GPU Shader Cache Cleanup (NVIDIA / AMD / Intel / DirectX)
+# 9. Mouse, Keyboard, USB/HID, PCIe MSI-Mode, Audio & Storage I/O
 # ------------------------------------------------------------------
-Write-Host "`n[9/9] Cleaning Temp & Stale GPU Shader Caches..." -ForegroundColor Yellow
+Write-Host "`n[9/10] Optimizing Mouse, USB/HID, PCIe MSI-Mode, Audio & Storage I/O..." -ForegroundColor Yellow
+
+# 9a. Mouse: disable Enhance Pointer Precision (non-linear acceleration) & mid-game StickyKeys/FilterKeys popups
+Set-RegTracked 'HKCU:\Control Panel\Mouse' 'MouseSpeed' '0' 'String'
+Set-RegTracked 'HKCU:\Control Panel\Mouse' 'MouseThreshold1' '0' 'String'
+Set-RegTracked 'HKCU:\Control Panel\Mouse' 'MouseThreshold2' '0' 'String'
+Set-RegTracked 'HKCU:\Control Panel\Accessibility\StickyKeys' 'Flags' '506' 'String'
+Set-RegTracked 'HKCU:\Control Panel\Accessibility\Keyboard Response' 'Flags' '122' 'String'
+Set-RegTracked 'HKCU:\Control Panel\Accessibility\ToggleKeys' 'Flags' '58' 'String'
+Write-Host "  Mouse Enhance Pointer Precision -> Off | Sticky/Filter/ToggleKeys hotkey popups -> Off" -ForegroundColor Green
+
+# 9b. USB Root Hubs & HID Input Devices Power-Saving Off (Desktops only — preserves laptop battery)
+if (-not $isLaptop) {
+    $epmFixed = 0
+    Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^USB\\VID_' } | ForEach-Object {
+        $dp = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters"
+        $epm = (Get-ItemProperty $dp -Name 'EnhancedPowerManagementEnabled' -ErrorAction SilentlyContinue).EnhancedPowerManagementEnabled
+        if ($epm -eq 1) {
+            Set-RegTracked $dp 'EnhancedPowerManagementEnabled' 0 'DWord'
+            $epmFixed++
+        }
+    }
+    $hubFixed = 0
+    Get-CimInstance -Namespace root\wmi -ClassName MSPower_DeviceEnable -ErrorAction SilentlyContinue | Where-Object {
+        $_.Enable -eq $true -and $_.InstanceName -match '^USB\\(ROOT_HUB|VID_)'
+    } | ForEach-Object {
+        try {
+            $instName = $_.InstanceName
+            Set-CimInstance -InputObject $_ -Property @{ Enable = $false } -ErrorAction Stop
+            if ($usbList -notcontains $instName) { [void]$usbList.Add($instName) }
+            $hubFixed++
+        } catch {}
+    }
+    Write-Host ("  USB/HID power-off disabled: {0} HID EnhancedPowerMgmt + {1} USB hubs/devices" -f $epmFixed, $hubFixed) -ForegroundColor Green
+
+    # 9c. HD Audio idle power-down Off (prevents audio wake-up pops & DPC spikes on desktops)
+    $audioFixed = 0
+    Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e96c-e325-11ce-bfc1-08002be10318}' -ErrorAction SilentlyContinue | ForEach-Object {
+        $ps = Join-Path $_.PSPath 'PowerSettings'
+        if (Test-Path $ps) {
+            Set-RegTracked $ps 'PerformanceIdleTime'  ([byte[]](0xFF,0xFF,0xFF,0xFF)) 'Binary'
+            Set-RegTracked $ps 'ConservationIdleTime' ([byte[]](0xFF,0xFF,0xFF,0xFF)) 'Binary'
+            $audioFixed++
+        }
+    }
+    if ($audioFixed -gt 0) { Write-Host ("  HD Audio idle power-down -> Off ({0} codec(s))" -f $audioFixed) -ForegroundColor Green }
+}
+
+# 9d. PCIe MSI-Mode (Message Signaled Interrupts) for GPU, USB xHCI, NIC & NVMe (only where hardware exposes MSI key)
+$msiFixed = 0
+Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object {
+    $_.InstanceId -match '^PCI\\' -and $_.Class -in 'Display','USB','Net','SCSIAdapter'
+} | ForEach-Object {
+    $msiPath = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($_.InstanceId)\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"
+    if (Test-Path $msiPath) {
+        $curMsi = (Get-ItemProperty $msiPath -Name 'MSISupported' -ErrorAction SilentlyContinue).MSISupported
+        if ($curMsi -eq 0) {
+            Set-RegTracked $msiPath 'MSISupported' 1 'DWord'
+            Write-Host ("  Enabled MSI Mode: {0}" -f $_.FriendlyName) -ForegroundColor Green
+            $msiFixed++
+        }
+    }
+}
+if ($msiFixed -eq 0) { Write-Host "  PCIe MSI Mode: GPU, USB xHCI, NIC & NVMe already optimal." -ForegroundColor Gray }
+
+# 9e. Storage I/O: disable NTFS Last-Access timestamp writes on file reads & ensure TRIM enabled
+$laOut = (fsutil behavior query DisableLastAccess 2>$null) -join ' '
+if ($laOut -match 'DisableLastAccess\s*=\s*(\d)') {
+    $oldLa = [int]$Matches[1]
+    if ($oldLa -ne 1 -and $oldLa -ne 3) {
+        if ($null -eq $backup.OldDisableLastAccess) { $backup | Add-Member -NotePropertyName 'OldDisableLastAccess' -NotePropertyValue $oldLa -Force }
+        fsutil behavior set disablelastaccess 1 | Out-Null
+        Write-Host ("  NTFS Last-Access writes -> Disabled (was {0}, reduces SSD I/O)" -f $oldLa) -ForegroundColor Green
+    }
+}
+fsutil behavior set DisableDeleteNotify 0 | Out-Null
+
+# ------------------------------------------------------------------
+# 10. Safe Temp & GPU Shader Cache Cleanup (NVIDIA / AMD / Intel / DirectX)
+# ------------------------------------------------------------------
+Write-Host "`n[10/10] Cleaning Temp & Stale GPU Shader Caches..." -ForegroundColor Yellow
 if (-not $SkipCacheClean -and (Ask-YesNo "  Clean %TEMP% and GPU/DirectX shader caches? (safe; rebuilds automatically)" $true)) {
     $cacheDirs = @(
         "$env:TEMP",
@@ -544,6 +627,7 @@ $backup.DisabledServices     = @($svcList)
 $backup.AddedDefenderPaths   = @($defList)
 $backup.DisabledVulkanLayers = @($vkList)
 $backup | Add-Member -NotePropertyName 'AclBlockedDlls' -NotePropertyValue @($aclList) -Force
+$backup | Add-Member -NotePropertyName 'UsbPowerBackup' -NotePropertyValue @($usbList) -Force
 $backup.DisabledUwpStartup   = @($uwpList)
 $backup | ConvertTo-Json -Depth 6 | Set-Content -Path $backupPath -Encoding UTF8
 
