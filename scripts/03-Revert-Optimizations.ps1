@@ -70,7 +70,12 @@ if (Test-Path $backupPath) {
         Write-Host "  Removed exclusion: $d" -ForegroundColor Green
     }
 
-    Write-Host "`n[6/7] Restoring Overlay DLLs, Vulkan Layers & UWP startups..." -ForegroundColor Yellow
+    Write-Host "`n[6/7] Removing Auto-Guard task & restoring Overlay DLLs, Vulkan Layers & UWP startups..." -ForegroundColor Yellow
+    $tName = if ($b.ScheduledTaskName) { $b.ScheduledTaskName } else { 'PCGamingOpt-OverlayGuard' }
+    if (Get-ScheduledTask -TaskName $tName -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName $tName -Confirm:$false -ErrorAction SilentlyContinue
+        Write-Host "  Removed sign-in task '$tName'." -ForegroundColor Green
+    }
     foreach ($dll in $b.DisabledOverlayDlls) {
         if (Test-Path -LiteralPath $dll.DisabledPath) {
             Rename-Item -LiteralPath $dll.DisabledPath -NewName (Split-Path $dll.OriginalPath -Leaf) -ErrorAction SilentlyContinue
@@ -94,6 +99,9 @@ if (Test-Path $backupPath) {
     Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'NetworkThrottlingIndex' -Value 10 -Type DWord -ErrorAction SilentlyContinue
     Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name 'HiberbootEnabled' -Value 1 -Type DWord -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' -Name 'DODownloadMode' -ErrorAction SilentlyContinue
+    if (Get-ScheduledTask -TaskName 'PCGamingOpt-OverlayGuard' -ErrorAction SilentlyContinue) {
+        Unregister-ScheduledTask -TaskName 'PCGamingOpt-OverlayGuard' -Confirm:$false -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "`n[7/7] Restoring default IPv4 port ranges & AC power defaults..." -ForegroundColor Yellow

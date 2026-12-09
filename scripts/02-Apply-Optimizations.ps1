@@ -3,6 +3,8 @@
     [switch]$SkipCacheClean,
     [switch]$KeepSteamOverlay,
     [switch]$KeepDiscordOverlay,
+    [switch]$OverlaysOnly,
+    [switch]$NoAutoTask,
     [switch]$NoPause
 )
 
@@ -25,6 +27,8 @@ if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdenti
     if ($SkipCacheClean)     { $argList += " -SkipCacheClean" }
     if ($KeepSteamOverlay)   { $argList += " -KeepSteamOverlay" }
     if ($KeepDiscordOverlay) { $argList += " -KeepDiscordOverlay" }
+    if ($OverlaysOnly)       { $argList += " -OverlaysOnly" }
+    if ($NoAutoTask)         { $argList += " -NoAutoTask" }
     if ($NoPause)            { $argList += " -NoPause" }
     Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
     exit
@@ -52,6 +56,7 @@ $backup = if (Test-Path $backupPath) {
         DisabledVulkanLayers = @()
         DisabledOverlayDlls  = @()
         DisabledUwpStartup   = @()
+        ScheduledTaskName    = $null
     }
 }
 
@@ -83,8 +88,11 @@ function Ask-YesNo($Prompt, $DefaultAuto = $true) {
 function Disable-OverlayDll($FullPath, $Label) {
     if (-not (Test-Path -LiteralPath $FullPath)) { return }
     $disabledPath = "$FullPath.disabled"
-    if (Test-Path -LiteralPath $disabledPath) { return }
     try {
+        # If a launcher update recreated the DLL while an old .disabled copy exists, replace the old .disabled copy
+        if (Test-Path -LiteralPath $disabledPath) {
+            Remove-Item -LiteralPath $disabledPath -Force -ErrorAction Stop
+        }
         Rename-Item -LiteralPath $FullPath -NewName "$(Split-Path $FullPath -Leaf).disabled" -ErrorAction Stop
         if (-not ($dllList | Where-Object { $_.OriginalPath -eq $FullPath })) {
             [void]$dllList.Add([PSCustomObject]@{ Label=$Label; OriginalPath=$FullPath; DisabledPath=$disabledPath })
@@ -101,6 +109,7 @@ Write-Host (" Detected: {0} | GPU: {1}" -f $(if ($isLaptop) { 'Laptop' } else { 
 Write-Host (" Mode: {0} | Rollback: backup-state.json" -f $(if ($Auto) { 'AUTO' } else { 'INTERACTIVE' })) -ForegroundColor Cyan
 Write-Host "============================================================" -ForegroundColor Cyan
 
+if (-not $OverlaysOnly) {
 # ------------------------------------------------------------------
 # 1. Network Adapter Tweaks (Adapts to Ethernet OR Wi-Fi)
 # ------------------------------------------------------------------
@@ -211,6 +220,7 @@ if ($gpu.Name -match 'RTX [2345]\d{3}|RX [679]\d{3}') {
     Set-RegTracked 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers' 'HwSchMode' 2 'DWord'
 }
 Write-Host "  Game Bar/DVR -> Off | Game Mode -> On | Windowed Flip Opt -> On | Background Store Apps -> Off" -ForegroundColor Green
+} # end if (-not $OverlaysOnly)
 
 # ------------------------------------------------------------------
 # 5. Universal Overlay Hook Blocker (DirectX / OpenGL DLLs — 100% Reversible)
@@ -336,6 +346,7 @@ foreach ($vkKey in @('HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers', 'HKLM:\SOFT
 }
 if ($vkBlocked -eq 0) { Write-Host "  No active overlay or broken Vulkan layers found." -ForegroundColor Gray }
 
+if (-not $OverlaysOnly) {
 # ------------------------------------------------------------------
 # 7. Auto-Detected Windows Defender Exclusions for Game Libraries
 # ------------------------------------------------------------------
@@ -435,6 +446,25 @@ if (-not $SkipCacheClean -and (Ask-YesNo "  Clean %TEMP% and GPU/DirectX shader 
     }
     Write-Host ("  Total cache freed: {0:N2} GB" -f $totalFreed) -ForegroundColor Green
 }
+
+# Register silent sign-in Scheduled Task so overlay hooks stay blocked even after Steam/Discord/launcher updates
+if (-not $NoAutoTask) {
+    $taskName = 'PCGamingOpt-OverlayGuard'
+    $taskArgs = "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$PSCommandPath`" -OverlaysOnly -NoPause"
+    if ($KeepSteamOverlay)   { $taskArgs += " -KeepSteamOverlay" }
+    if ($KeepDiscordOverlay) { $taskArgs += " -KeepDiscordOverlay" }
+    try {
+        $action   = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $taskArgs
+        $trigger  = New-ScheduledTaskTrigger -AtLogOn
+        $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -RunLevel Highest -Force -ErrorAction Stop | Out-Null
+        $backup | Add-Member -NotePropertyName 'ScheduledTaskName' -NotePropertyValue $taskName -Force
+        Write-Host "`n[Auto-Guard] Registered silent sign-in task '$taskName' (re-blocks overlays after launcher updates)." -ForegroundColor Green
+    } catch {
+        Write-Host "`n[Auto-Guard] Could not register sign-in task: $($_.Exception.Message)" -ForegroundColor DarkYellow
+    }
+}
+} # end if (-not $OverlaysOnly)
 
 # Save exact rollback state
 $backup.RegistryBackup       = @($regList)
