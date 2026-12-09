@@ -24,9 +24,8 @@ Write-Host "============================================================" -Foreg
 
 if (Test-Path $backupPath) {
     $b = Get-Content $backupPath -Raw | ConvertFrom-Json
-    Write-Host "Loaded exact rollback snapshot from backup-state.json ($($b.CreatedAt))" -ForegroundColor Gray
+    Write-Host "Loaded rollback snapshot from backup-state.json ($($b.CreatedAt))" -ForegroundColor Gray
 
-    # 1. Restore Ethernet adapter properties
     if ($b.EthernetAdapter) {
         Write-Host "`n[1/7] Restoring Ethernet adapter '$($b.EthernetAdapter)'..." -ForegroundColor Yellow
         foreach ($p in $b.EthernetProps) {
@@ -37,14 +36,16 @@ if (Test-Path $backupPath) {
         Restart-NetAdapter -Name $b.EthernetAdapter -ErrorAction SilentlyContinue
     }
 
-    # 2. Re-enable Wi-Fi if script disabled it
+    if ($b.WifiAdapter) {
+        Enable-NetAdapterPowerManagement -Name $b.WifiAdapter -ErrorAction SilentlyContinue
+    }
+
     if ($b.DisabledWifiAdapter) {
         Write-Host "`n[2/7] Re-enabling Wi-Fi '$($b.DisabledWifiAdapter)'..." -ForegroundColor Yellow
         Enable-NetAdapter -Name $b.DisabledWifiAdapter -Confirm:$false -ErrorAction SilentlyContinue
         Write-Host "  Re-enabled '$($b.DisabledWifiAdapter)'." -ForegroundColor Green
     }
 
-    # 3. Restore Registry values
     Write-Host "`n[3/7] Restoring Registry settings..." -ForegroundColor Yellow
     foreach ($r in $b.RegistryBackup) {
         if ($r.Existed) {
@@ -56,33 +57,24 @@ if (Test-Path $backupPath) {
         }
     }
 
-    # 4. Restore Services
     Write-Host "`n[4/7] Restoring Services..." -ForegroundColor Yellow
     foreach ($s in $b.DisabledServices) {
-        $mode = switch ($s.OldStartMode) {
-            'Auto'   { 'Automatic' }
-            'Manual' { 'Manual' }
-            default  { 'Manual' }
-        }
+        $mode = if ($s.OldStartMode -eq 'Auto') { 'Automatic' } else { 'Manual' }
         Set-Service -Name $s.Name -StartupType $mode -ErrorAction SilentlyContinue
         Write-Host "  Restored service '$($s.Name)' -> $mode" -ForegroundColor Green
     }
 
-    # 5. Remove Defender exclusions added by script
     Write-Host "`n[5/7] Removing script-added Defender exclusions..." -ForegroundColor Yellow
     foreach ($d in $b.AddedDefenderPaths) {
         Remove-MpPreference -ExclusionPath $d -ErrorAction SilentlyContinue
         Write-Host "  Removed exclusion: $d" -ForegroundColor Green
     }
 
-    # 6. Re-enable Vulkan layers disabled by script
-    Write-Host "`n[6/7] Restoring Vulkan Implicit Layers..." -ForegroundColor Yellow
+    Write-Host "`n[6/7] Restoring Vulkan Implicit Layers & UWP startups..." -ForegroundColor Yellow
     foreach ($v in $b.DisabledVulkanLayers) {
         Set-ItemProperty -Path $v.Key -Name $v.Name -Value 0 -Type DWord -ErrorAction SilentlyContinue
         Write-Host "  Restored Vulkan layer: $($v.Name)" -ForegroundColor Green
     }
-
-    # 7. Restore UWP startup tasks
     foreach ($u in $b.DisabledUwpStartup) {
         Set-ItemProperty -Path $u -Name 'State' -Value 2 -ErrorAction SilentlyContinue
         Write-Host "  Restored UWP startup task." -ForegroundColor Green
@@ -91,30 +83,21 @@ if (Test-Path $backupPath) {
     Remove-Item $backupPath -Force -ErrorAction SilentlyContinue
 } else {
     Write-Host "No backup-state.json found — restoring standard Windows defaults..." -ForegroundColor DarkYellow
-    $eth = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'TAP|VPN|Virtual|Hyper-V|Loopback|Wi-Fi|Wireless' } | Select-Object -First 1
-    if ($eth) {
-        foreach ($prop in @('Energy-Efficient Ethernet', 'Green Ethernet', 'Power Saving Mode', 'Gigabit Lite')) {
-            if (Get-NetAdapterAdvancedProperty -Name $eth.Name -DisplayName $prop -ErrorAction SilentlyContinue) {
-                Set-NetAdapterAdvancedProperty -Name $eth.Name -DisplayName $prop -DisplayValue 'Enabled' -NoRestart -ErrorAction SilentlyContinue
-            }
-        }
-        Enable-NetAdapterPowerManagement -Name $eth.Name -ErrorAction SilentlyContinue
-        Restart-NetAdapter -Name $eth.Name -ErrorAction SilentlyContinue
-    }
     Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\FTH' -Name 'Enabled' -Value 1 -Type DWord -ErrorAction SilentlyContinue
     Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'SystemResponsiveness' -Value 20 -Type DWord -ErrorAction SilentlyContinue
     Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile' -Name 'NetworkThrottlingIndex' -Value 10 -Type DWord -ErrorAction SilentlyContinue
     Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power' -Name 'HiberbootEnabled' -Value 1 -Type DWord -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization' -Name 'DODownloadMode' -ErrorAction SilentlyContinue
 }
 
-# Always restore default IPv4 dynamic port ranges & AC power plan defaults
-Write-Host "`n[7/7] Restoring default IPv4 port ranges & AC power settings..." -ForegroundColor Yellow
+Write-Host "`n[7/7] Restoring default IPv4 port ranges & AC power defaults..." -ForegroundColor Yellow
 netsh int ipv4 set dynamicport tcp start=49152 num=16384 | Out-Null
 netsh int ipv4 set dynamicport udp start=49152 num=16384 | Out-Null
 powercfg /setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 1 2>$null
 powercfg /setacvalueindex SCHEME_CURRENT 2a737441-1930-4402-8d77-b2bebba308a3 48e6b7a6-50f5-4782-a5d4-53bb8f07e226 1 2>$null
+powercfg /setacvalueindex SCHEME_CURRENT 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a 1 2>$null
 powercfg /setactive SCHEME_CURRENT 2>$null
-Write-Host "  Restored TCP/UDP dynamic ports (49152-65535) and AC PCIe/USB power defaults." -ForegroundColor Green
+Write-Host "  Restored defaults." -ForegroundColor Green
 
 Write-Host "`nRevert complete! Reboot your PC to apply cleanly." -ForegroundColor Cyan
 if (-not $NoPause) { Read-Host "Press Enter to close" }

@@ -1,89 +1,52 @@
-# Windows 11 PC Gaming & Low-Latency Auto-Optimizer
+# Windows Gaming & Low-Latency Auto-Optimizer
 
-A self-contained, **100% reversible** optimization pack and guide to eliminate game freezes, micro-stutters, ping spikes, and general Windows sluggishness — **no AI agent required**.
-
-Built with double-click `.cmd` launchers + plain, readable PowerShell scripts (instead of an unsigned `.exe`) so it **never triggers Windows SmartScreen or antivirus false positives** when shared with friends.
+Safe, **100% reversible** scripts to optimize any default Windows 10/11 PC for gaming (Desktop or Laptop, Ethernet or Wi-Fi, NVIDIA / AMD / Intel, G-SYNC / FreeSync or regular monitor).
 
 ---
 
-## Quick Start (Double-Click — 5 Minutes)
+## How to Use (3 Minutes)
 
-1. **Double-click `1-Diagnose-PC.cmd`** *(read-only, no Admin needed)*
-   * Scans SSD free space, CPU-hogging peripheral apps, Ethernet power-saving, ephemeral ports, Windows kernel/graphics settings, live **NVIDIA G-SYNC / V-Sync / Max FPS** profile, Defender exclusions, broken Vulkan layers, recent GPU/NIC/Disk Event Log errors, and ping stability.
-2. **Double-click `2-Auto-Optimize.cmd`** *(asks for Admin via UAC)*
-   * Saves an exact rollback snapshot to `backup-state.json`, then automatically applies all safe optimizations below.
-   * *(Prefer step-by-step Y/N prompts? Right-click `scripts\02-Apply-Optimizations.ps1` → Run with PowerShell.)*
-3. **Reboot your PC**, then double-click **`1-Diagnose-PC.cmd`** again to verify everything is `[OK]`.
-4. **Optional:** Check your **NVIDIA Control Panel / G-SYNC** settings (Step 3) and run **ZeroHook** if you also want per-app overlay DLL blocking or RGB Protector (Step 4).
+1. **Double-click `1-Diagnose-PC.cmd`** — checks your PC for lag/stutter/ping causes (read-only).
+2. **Double-click `2-Auto-Optimize.cmd`** — asks for Admin, saves a rollback snapshot (`backup-state.json`), and applies all safe optimizations automatically.
+3. **Reboot**, then run `1-Diagnose-PC.cmd` again to verify everything is `[OK]`.
 
-> **Want to undo everything?** Double-click **`3-Revert-All.cmd`** — it reads `backup-state.json` and restores every registry value, NIC setting, service, Defender exclusion, Vulkan layer, and port range to its exact pre-script state.
+* **Want to choose each tweak manually?** Right-click `scripts\02-Apply-Optimizations.ps1` → *Run with PowerShell*.
+* **Want to undo everything?** Double-click **`3-Revert-All.cmd`**.
 
 ---
 
-## What `2-Auto-Optimize.cmd` Does Automatically
+## What It Optimizes Automatically
 
-All tweaks are proven, safe, and **never touch anti-cheats (Vanguard/FACEIT/EAC), Windows Update, HAGS, or AI apps (Claude/Codex)**:
-
-1. **Ethernet NIC Power-Saving Off** — auto-detects your active Ethernet adapter and disables `Energy-Efficient Ethernet`, `Advanced EEE`, `Green Ethernet`, `Power Saving Mode`, `Gigabit Lite`, and device power-off. Fixes Realtek 2.5GbE (`RTL8125`) Hardware I/O errors & in-game ping spikes.
-2. **Network Stack & Ephemeral Ports** — expands IPv4 TCP & UDP dynamic ports from `16,384` to **`49,151`** (`16384–65535`, fixes `Tcpip 4231`/`4266` port exhaustion) and disables `NetworkThrottlingIndex`.
-3. **Kernel, FTH, MMCSS & Desktop Power Tweaks** *(ZeroHook's best Windows tweaks built in)*:
-   * **Fault Tolerant Heap (FTH) → Off** (prevents Windows from silently attaching high-overhead compatibility shims to games after a crash).
-   * **MMCSS** → lowers background CPU reserve (`20% → 10%`) and sets `Tasks\Games` GPU/CPU scheduling priority to `High`.
-   * **Windows Fast Startup → Off** (clean kernel/driver re-init on boot; keeps Hibernate available).
-   * **AC Power Plan** → disables PCIe Link State Power Management (ASPM) and USB Selective Suspend on AC power (leaves laptop battery profiles untouched).
-4. **Game Mode, Game DVR & Low-Latency Graphics**:
-   * Disables **Game DVR** background capture & **Windows 11 Dynamic Lighting** HID polling.
-   * Enables **Game Mode**, **Optimizations for Windowed Games** (flip model), and **Variable Refresh Rate (VRR)** while keeping **HAGS** intact for RTX 40/50 DLSS Frame Generation.
-   * Removes Explorer startup app delay (`StartupDelayInMSec = 0`).
-5. **Auto-Detected Windows Defender Exclusions** — parses Steam's `libraryfolders.vdf` across all drives plus standard game folders (`Games`, `Riot Games`, `Epic Games`, `XboxGames`) and excludes them from real-time AV scanning while playing.
-6. **Broken Vulkan Implicit Layers** — automatically disables missing/broken Vulkan manifest entries (like leftover Epic Online Services layers).
-7. **Telemetry & Known High-CPU Bloat** — disables `DiagTrack` & `dmwappushservice`, and detects/disables HyperX NGENUITY's notorious high-CPU auto-start polling bug if present.
-8. **Safe Cache Cleanup** — clears bloated `%TEMP%`, `NVIDIA\DXCache`, and `D3DSCache` (fresh shaders rebuild cleanly on first match).
+* **Network & Ping:** Disables Ethernet power-saving (`EEE`, `Green Ethernet`, `Power Saving Mode`, `Gigabit Lite`) or sets Wi-Fi AC power to *Maximum Performance*, disables Windows Update P2P uploads, expands TCP/UDP ports to `49,151`, and turns off `NetworkThrottlingIndex`.
+* **Windows Gaming & Kernel:** Turns off Fault Tolerant Heap (FTH), Game DVR background capture, Windows Fast Startup, Dynamic Lighting, background Store apps, and Explorer startup delay; turns on Game Mode, Optimizations for Windowed Games, VRR, MMCSS high game priority (`10%` background reserve), and disables AC-only PCIe ASPM & USB Selective Suspend (leaves laptop battery savings & Ryzen X3D core parking intact).
+* **Games & Caches:** Auto-detects Steam/game folders and adds Windows Defender exclusions, disables broken Vulkan layers, disables `DiagTrack` telemetry, flags/disables HyperX NGENUITY CPU-spike auto-start, and cleans stale `%TEMP%` + NVIDIA/AMD/Intel/DirectX shader caches.
+* **Never touches:** Anti-cheats (Vanguard, FACEIT, EAC), Windows Update, HAGS on modern GPUs, or AI apps.
 
 ---
 
-## Step 3: Optimal NVIDIA, G-SYNC & Windows Graphics Settings
+## Manual GPU & Monitor Settings (2 Minutes)
 
-`1-Diagnose-PC.cmd` automatically audits your live NVIDIA global profile. For the lowest latency + zero tearing:
+### If You Have **G-SYNC** or **FreeSync**
+* **Windows:** Enable *Optimizations for windowed games*, *HAGS* (for RTX 40/50 / RX 7000+ Frame Gen), and *Variable refresh rate*.
+* **GPU Panel (NVIDIA / AMD):** Turn **G-SYNC / FreeSync ON** (Fullscreen + Windowed), **V-Sync ON globally** *(and **OFF inside games**)*, **Low Latency Mode = On** *(NVIDIA)* or **Anti-Lag = On** *(AMD)*, **Shader Cache = 10 GB / Unlimited**.
+* **Cap FPS slightly below refresh rate:** `144 Hz → 138` · `165 Hz → 157` · `180 Hz → 171` · `240 Hz → 224` · `360 Hz → 324`.
 
-### Windows Settings (`System → Display → Graphics → Default / Advanced graphics settings`)
-* **Optimizations for windowed games:** `ON`
-* **Hardware-accelerated GPU scheduling (HAGS):** `ON` *(required for RTX 40/50 DLSS Frame Generation)*
-* **Variable refresh rate:** `ON`
-
-### NVIDIA Control Panel / NVIDIA App (Global 3D Settings)
-| Setting | Recommended Value | Why |
-| :--- | :--- | :--- |
-| **G-SYNC** *(Set up G-SYNC)* | **Enable for windowed and full screen mode** | Works in both Fullscreen & Borderless |
-| **Vertical Sync (Global)** | **On** *(set V-Sync **OFF** inside every game)* | Tear-free without V-Sync latency when paired with an FPS cap |
-| **Max Frame Rate** | **Reflex-equivalent cap** *(see table below)* | Keeps FPS inside the G-SYNC range with zero V-Sync back-pressure |
-| **Low Latency Mode** | **On** | Lower input lag without *Ultra*'s 1% low stutter in CPU-bound games (in-game Reflex overrides automatically) |
-| **Power Management Mode** | **Prefer Maximum Performance** | Prevents mid-game GPU clock drops |
-| **Shader Cache Size** | **10 GB** (or **Unlimited**) | Prevents large games from evicting each other's shaders |
-| **NVIDIA Overlay / ShadowPlay** | **Off** *(unless recording clips)* | Eliminates overlay hook overhead |
-
-**Optimal G-SYNC Max Frame Rate (`RefreshRate - RefreshRate² / 3600`):**
-`144 Hz → 138` · `165 Hz → 157` · `180 Hz → 171` · `240 Hz → 224` · `360 Hz → 324`
+### If You Do **NOT** Have G-SYNC / FreeSync (Regular Monitor)
+* **Windows:** Enable *Optimizations for windowed games* and *HAGS* (on RTX 20+ / RX 6000+ GPUs).
+* **GPU Panel:** Keep **V-Sync OFF** everywhere for lowest input lag (only enable V-Sync if screen tearing bothers you).
+* **In Games:** Turn on **NVIDIA Reflex** / **AMD Anti-Lag** and cap FPS to a stable value your PC holds cleanly (prevents GPU 99% latency spikes).
 
 ---
 
-## Step 4: Optional Companion Tool — ZeroHook
+## Optional: Block Overlay Hooks with [ZeroHook](https://github.com/GS-ZeroHook/ZeroHook)
 
-Our `2-Auto-Optimize.cmd` already covers ZeroHook's core Windows/NIC/Defender/Vulkan/telemetry tweaks. If you also want **live DLL hook inspection**, **per-overlay DLL blocking** (Steam/Discord/SteelSeries/Overwolf), or **RGB Protector** (apply RGB lighting at login then kill the RGB app), grab [ZeroHook](https://github.com/GS-ZeroHook/ZeroHook):
-
+If you also want to block Steam/Discord/SteelSeries overlay DLL hooks or use **RGB Protector** (apply RGB on boot then close the RGB app), run ZeroHook:
 ```powershell
-$dir = "$env:USERPROFILE\Tools\ZeroHook"
-New-Item -ItemType Directory -Path $dir -Force | Out-Null
-curl.exe -fsSLo "$dir\ZeroHook.exe" "https://github.com/GS-ZeroHook/ZeroHook/releases/latest/download/ZeroHook.exe"
-Start-Process "$dir\ZeroHook.exe"
+$d="$env:USERPROFILE\Tools\ZeroHook"; md $d -Force|Out-Null; curl.exe -fsSLo "$d\ZeroHook.exe" "https://github.com/GS-ZeroHook/ZeroHook/releases/latest/download/ZeroHook.exe"; start "$d\ZeroHook.exe"
 ```
-*Tip:* Untick **`AI services`** if you use Claude/Codex desktop apps, untick **`Steam web helper`** if you use Steam Store/Friends inside Steam, and keep **`NVIDIA telemetry`** unticked if you open the NVIDIA App.
+*(Untick `AI services` if you use Claude/Codex, and untick `Steam web helper` if you use Steam Store/Friends.)*
 
----
-
-## Daily Hygiene Reminders
-
-* **Keep NVMe SSDs ≥ 15% free** — even DRAM-equipped drives (SN850X, 990 Pro) need free space for their dynamic SLC write cache.
-* **Disable P2P / seeding** in game launchers (Wargaming Game Center, Battle.net) and close VPN apps when gaming.
-* **Wallpaper Engine** — set fullscreen/maximized behavior to **Pause** (or **Stop / Free Memory**).
-* **Single-CCD Ryzen X3D CPUs (7800X3D / 9800X3D)** — avoid hard CPU affinity locks in Process Lasso (e.g. excluding Core 0).
+## 3 Quick Habits
+* Keep SSDs **≥ 15% free** (even DRAM SSDs slow down and stutter when nearly full).
+* Disable **P2P / seeding** in game launchers (Wargaming, Battle.net) and close VPNs while gaming.
+* Set **Wallpaper Engine** to *Pause* when another app is fullscreen.

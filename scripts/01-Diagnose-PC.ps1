@@ -2,12 +2,9 @@ param([switch]$NoPause)
 
 <#
 .SYNOPSIS
-    Read-only Windows 10/11 gaming & low-latency health check.
+    Read-only Windows 10/11 gaming & low-latency health check for ANY PC.
 .DESCRIPTION
-    Audits hardware, SSD free space, top CPU processes, Ethernet power-saving, ephemeral ports,
-    Windows kernel/gaming tweaks (FTH, MMCSS, Game DVR, HAGS, VRR, Dynamic Lighting),
-    live NVIDIA 3D/G-SYNC low-latency settings, Windows Defender game exclusions,
-    Vulkan implicit layers, recent Event Log red flags, and ping jitter.
+    Works on Desktop or Laptop, Ethernet or Wi-Fi, NVIDIA / AMD / Intel, G-SYNC / FreeSync / Fixed-Refresh.
     Makes ZERO changes to your system.
 #>
 
@@ -32,18 +29,20 @@ function Write-Status($Level, $Text) {
 # 1. System & Hardware Overview
 Write-Section "1. SYSTEM & HARDWARE"
 $os  = Get-CimInstance Win32_OperatingSystem
+$cs  = Get-CimInstance Win32_ComputerSystem
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $gpu = Get-CimInstance Win32_VideoController | Where-Object { $_.Name -notmatch 'Microsoft Basic|Virtual|Parsec' } | Select-Object -First 1
+$isLaptop = ($null -ne (Get-CimInstance Win32_Battery)) -or ($cs.PCSystemType -eq 2)
 $uptimeHrs = ((Get-Date) - $os.LastBootUpTime).TotalHours
 
-Write-Host ("OS     : {0} (Build {1}) | Uptime: {2:N1} hrs" -f $os.Caption, $os.BuildNumber, $uptimeHrs)
+Write-Host ("Type   : {0} | OS: {1} (Build {2}) | Uptime: {3:N1} hrs" -f $(if ($isLaptop) { 'Laptop' } else { 'Desktop' }), $os.Caption, $os.BuildNumber, $uptimeHrs)
 Write-Host ("CPU    : {0} ({1}C/{2}T)" -f $cpu.Name.Trim(), $cpu.NumberOfCores, $cpu.NumberOfLogicalProcessors)
 Write-Host ("GPU    : {0} | Driver {1} ({2})" -f $gpu.Name, $gpu.DriverVersion, $gpu.DriverDate.ToString('yyyy-MM-dd'))
 Write-Host ("RAM    : {0:N1} GB Free / {1:N1} GB Total" -f ($os.FreePhysicalMemory/1MB), ($os.TotalVisibleMemorySize/1MB))
 $plan = (powercfg /getactivescheme) -replace 'Power Scheme GUID:\s*',''
 Write-Host ("Power  : $plan")
 
-# 2. Disk Free Space (NVMe SLC Cache Check)
+# 2. Disk Free Space
 Write-Section "2. DISK FREE SPACE (Target: >= 15% free on SSDs)"
 Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_.Size -gt 0 } | Sort-Object DriveLetter | ForEach-Object {
     $freeGB  = [math]::Round($_.SizeRemaining / 1GB, 1)
@@ -53,19 +52,21 @@ Get-Volume | Where-Object { $_.DriveLetter -and $_.DriveType -eq 'Fixed' -and $_
     Write-Status $lvl ("Drive {0}: {1,6:N1} GB free / {2,6:N1} GB ({3:N1}% free)" -f $_.DriveLetter, $freeGB, $sizeGB, $freePct)
 }
 
-# 3. Top CPU Consumers & Known Peripheral Bloat
+# 3. Top CPU Consumers & Peripheral Bloat
 Write-Section "3. TOP CPU PROCESSES (Cumulative since boot)"
 $knownBloat = 'NGenuity|ArmouryCrate|iCUE|LGHUB|RazerCentral|GameManagerService|Wallpaper'
-Get-Process | Sort-Object CPU -Descending | Select-Object -First 10 | ForEach-Object {
+Get-Process | Sort-Object CPU -Descending | Select-Object -First 8 | ForEach-Object {
     $cpuS = [math]::Round($_.CPU, 1)
     $ramM = [math]::Round($_.WorkingSet64 / 1MB, 0)
     $flag = if ($_.Name -match $knownBloat -and $cpuS -gt 300) { '  <-- High CPU peripheral/overlay app!' } else { '' }
     Write-Host ("  {0,-28} CPU: {1,8:N1}s | RAM: {2,5} MB{3}" -f $_.Name, $cpuS, $ramM, $flag) -ForegroundColor $(if ($flag) { 'Yellow' } else { 'Gray' })
 }
 
-# 4. Network Adapter Power Saving & Port Ranges
-Write-Section "4. NETWORK ADAPTERS, POWER SAVING & EPHEMERAL PORTS"
+# 4. Network (Supports both Ethernet and Wi-Fi)
+Write-Section "4. NETWORK ADAPTER, POWER SAVING & PORTS"
 $eth = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.InterfaceDescription -notmatch 'TAP|VPN|Virtual|Hyper-V|Loopback|Wi-Fi|Wireless' } | Select-Object -First 1
+$wifi = Get-NetAdapter | Where-Object { $_.Name -match 'Wi-Fi' -or $_.InterfaceDescription -match 'Wi-Fi|Wireless' } | Select-Object -First 1
+
 if ($eth) {
     Write-Status 'OK' ("Active Ethernet: {0} ({1}) @ {2}" -f $eth.Name, $eth.InterfaceDescription, $eth.LinkSpeed)
     $checkProps = @('Energy-Efficient Ethernet', 'Green Ethernet', 'Power Saving Mode', 'Gigabit Lite', 'Advanced EEE')
@@ -75,54 +76,53 @@ if ($eth) {
             Write-Status 'WARN' ("NIC power-saving enabled: '{0}' = {1} (can cause ping spikes)" -f $p.DisplayName, $p.DisplayValue)
         }
     } else {
-        Write-Status 'OK' "All checked Ethernet power-saving features are Disabled."
+        Write-Status 'OK' "Ethernet power-saving features are Disabled."
+    }
+    if ($wifi -and $wifi.Status -eq 'Disconnected') {
+        Write-Status 'WARN' ("Unused Wi-Fi '{0}' is enabled but disconnected (disable if using Ethernet)." -f $wifi.Name)
+    }
+} elseif ($wifi -and $wifi.Status -eq 'Up') {
+    Write-Status 'OK' ("Active Wi-Fi: {0} ({1}) @ {2}" -f $wifi.Name, $wifi.InterfaceDescription, $wifi.LinkSpeed)
+    $wifiPwr = (powercfg /query SCHEME_CURRENT 19cbb8fa-5279-450e-9fac-8a3d5fedd0c1 12bbebe6-58d6-4636-95bb-3217ef867c1a | Select-String 'Current AC Power Setting Index').ToString()
+    if ($wifiPwr -match '0x00000000') {
+        Write-Status 'OK' "Wi-Fi AC Power Saving Mode: Maximum Performance"
+    } else {
+        Write-Status 'WARN' "Wi-Fi AC Power Saving Mode is NOT set to Maximum Performance (can cause ping spikes)"
     }
 } else {
-    Write-Status 'WARN' "No active physical Ethernet adapter detected."
-}
-
-$wifi = Get-NetAdapter | Where-Object { $_.Name -match 'Wi-Fi' -or $_.InterfaceDescription -match 'Wi-Fi|Wireless' } | Select-Object -First 1
-if ($wifi) {
-    if ($eth -and $wifi.Status -eq 'Disconnected') {
-        Write-Status 'WARN' ("Unused Wi-Fi adapter '{0}' is enabled but disconnected (disable if using Ethernet)." -f $wifi.Name)
-    } else {
-        Write-Status 'OK' ("Wi-Fi adapter '{0}': {1}" -f $wifi.Name, $wifi.Status)
-    }
+    Write-Status 'WARN' "No active physical network adapter detected."
 }
 
 $tcpPorts = (netsh int ipv4 show dynamicport tcp | Select-String 'Number of Ports').ToString().Split(':')[-1].Trim()
 $udpPorts = (netsh int ipv4 show dynamicport udp | Select-String 'Number of Ports').ToString().Split(':')[-1].Trim()
-$portLvl = if ([int]$tcpPorts -ge 30000 -and [int]$udpPorts -ge 30000) { 'OK' } else { 'WARN' }
-Write-Status $portLvl ("IPv4 Dynamic Port Range: TCP={0}, UDP={1} (default=16384, recommended=49151)" -f $tcpPorts, $udpPorts)
+$doMode   = (Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DeliveryOptimization').DODownloadMode
+Write-Status $(if ([int]$tcpPorts -ge 30000 -and [int]$udpPorts -ge 30000) { 'OK' } else { 'WARN' }) ("IPv4 Dynamic Port Range: TCP={0}, UDP={1} (recommended: 49151)" -f $tcpPorts, $udpPorts)
+Write-Status $(if ($doMode -eq 0) { 'OK' } else { 'WARN' }) ("Windows Update P2P (Delivery Optimization): {0} (0=Off [prevents upload ping spikes])" -f $(if ($null -ne $doMode) { $doMode } else { 'Default/On' }))
 
 # 5. Windows Kernel, Gaming & Graphics Tweaks
-Write-Section "5. WINDOWS KERNEL, GAMING & GRAPHICS SETTINGS"
+Write-Section "5. WINDOWS GAMING, KERNEL & GRAPHICS SETTINGS"
 $hags = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\GraphicsDrivers').HwSchMode
 $vrr  = (Get-ItemProperty 'HKCU:\Software\Microsoft\DirectX\UserGpuPreferences').DirectXUserGlobalSettings
 $fth  = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\FTH').Enabled
 $mmcss = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile'
 $gameDvr = (Get-ItemProperty 'HKCU:\System\GameConfigStore').GameDVR_Enabled
 $fastStart = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Power').HiberbootEnabled
-$dynLight = (Get-ItemProperty 'HKCU:\Software\Microsoft\Lighting').AmbientLightingEnabled
 
-Write-Status $(if ($hags -eq 2) { 'OK' } else { 'WARN' }) ("HAGS (HwSchMode): {0} (2=On [needed for RTX 40/50 Frame Gen], 1=Off)" -f $hags)
-Write-Status $(if ($vrr -match 'SwapEffectUpgradeEnable=1') { 'OK' } else { 'WARN' }) ("Windowed Game Opt & VRR: {0}" -f $vrr)
-Write-Status $(if ($fth -eq 0) { 'OK' } else { 'WARN' }) ("Fault Tolerant Heap (FTH): {0} (0=Off [recommended], 1=On)" -f $fth)
+Write-Status $(if ($hags -eq 2) { 'OK' } else { 'WARN' }) ("HAGS (HwSchMode): {0} (2=On [needed for Frame Gen], 1=Off)" -f $hags)
+Write-Status $(if ($vrr -match 'SwapEffectUpgradeEnable=1') { 'OK' } else { 'WARN' }) ("Windowed Game Optimizations & VRR: {0}" -f $(if ($vrr) { $vrr } else { 'Default' }))
+Write-Status $(if ($fth -eq 0) { 'OK' } else { 'WARN' }) ("Fault Tolerant Heap (FTH): {0} (0=Off [recommended])" -f $fth)
 Write-Status $(if ($mmcss.SystemResponsiveness -le 10) { 'OK' } else { 'WARN' }) ("MMCSS SystemResponsiveness: {0}% | NetworkThrottlingIndex: 0x{1:X}" -f $mmcss.SystemResponsiveness, ([uint32]$mmcss.NetworkThrottlingIndex))
 Write-Status $(if ($gameDvr -eq 0) { 'OK' } else { 'WARN' }) ("Game DVR Background Capture: {0} (0=Off [recommended])" -f $gameDvr)
 Write-Status $(if ($fastStart -eq 0) { 'OK' } else { 'WARN' }) ("Windows Fast Startup: {0} (0=Off [cleaner boot])" -f $fastStart)
-if ($null -ne $dynLight) {
-    Write-Status $(if ($dynLight -eq 0) { 'OK' } else { 'WARN' }) ("Windows 11 Dynamic Lighting: {0} (0=Off)" -f $dynLight)
-}
 
-# 6. Live NVIDIA Global 3D Low-Latency Audit (read-only via nvapi64.dll)
+# 6. Live NVIDIA Audit (Adapts to G-SYNC ON vs Fixed-Refresh / No G-SYNC!)
 if ($gpu.Name -match 'NVIDIA' -and (Test-Path "$env:WINDIR\System32\nvapi64.dll")) {
-    Write-Section "6. NVIDIA GLOBAL 3D / G-SYNC LOW-LATENCY AUDIT"
+    Write-Section "6. NVIDIA GLOBAL 3D LOW-LATENCY AUDIT"
     try {
         $nvCode = @"
 using System;
 using System.Runtime.InteropServices;
-public class NvDrsAudit {
+public class NvDrsAudit2 {
     [DllImport("nvapi64.dll", EntryPoint = "nvapi_QueryInterface", CallingConvention = CallingConvention.Cdecl)]
     private static extern IntPtr QI(uint id);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] private delegate int D_Init();
@@ -154,21 +154,27 @@ public class NvDrsAudit {
     }
 }
 "@
-        if (-not ('NvDrsAudit' -as [type])) { Add-Type -TypeDefinition $nvCode }
-        $vsync = [NvDrsAudit]::ReadSetting(0x00A879CF)
-        $fps   = [NvDrsAudit]::ReadSetting(0x10835002)
-        $llm   = [NvDrsAudit]::ReadSetting(0x007BA09E)
-        $pwr   = [NvDrsAudit]::ReadSetting(0x1057EB71)
-        $gsync = [NvDrsAudit]::ReadSetting(0x1194F158)
+        if (-not ('NvDrsAudit2' -as [type])) { Add-Type -TypeDefinition $nvCode }
+        $vsync = [NvDrsAudit2]::ReadSetting(0x00A879CF)
+        $fps   = [NvDrsAudit2]::ReadSetting(0x10835002)
+        $llm   = [NvDrsAudit2]::ReadSetting(0x007BA09E)
+        $pwr   = [NvDrsAudit2]::ReadSetting(0x1057EB71)
+        $gsync = [NvDrsAudit2]::ReadSetting(0x1194F158)
+        $hasGsync = ($gsync -eq 1)
 
         $hz = if ($gpu.MaxRefreshRate -ge 60) { [int]$gpu.MaxRefreshRate } else { [int]$gpu.CurrentRefreshRate }
         $recCap = if ($hz -ge 60) { [math]::Floor($hz - ($hz * $hz / 3600.0)) } else { 0 }
 
-        Write-Status $(if ($gsync -eq 1) { 'OK' } else { 'WARN' }) ("G-SYNC / Monitor Tech : {0} (1=G-SYNC Enabled)" -f $(if ($gsync -ge 0) { $gsync } else { 'Default' }))
-        Write-Status $(if ($vsync -eq 0x47814940) { 'OK' } else { 'WARN' }) ("Global V-Sync         : {0} (Recommended: Force On + Off in games)" -f $(if ($vsync -eq 0x47814940) { 'Force On' } elseif ($vsync -eq 0x08416747) { 'Force Off' } else { 'App Controlled / Default' }))
-        Write-Status $(if ($fps -gt 0 -and $fps -lt $hz) { 'OK' } else { 'WARN' }) ("Max Frame Rate        : {0} FPS (Recommended for {1} Hz: ~{2} FPS)" -f $(if ($fps -gt 0) { $fps } else { 'Uncapped' }), $hz, $recCap)
+        if ($hasGsync) {
+            Write-Status 'OK'   "Mode detected         : G-SYNC / VRR Enabled"
+            Write-Status $(if ($vsync -eq 0x47814940) { 'OK' } else { 'WARN' }) ("Global V-Sync         : {0} (With G-SYNC: Force On + V-Sync Off in games)" -f $(if ($vsync -eq 0x47814940) { 'Force On' } elseif ($vsync -eq 0x08416747) { 'Force Off' } else { 'Default' }))
+            Write-Status $(if ($fps -gt 0 -and $fps -lt $hz) { 'OK' } else { 'WARN' }) ("Max Frame Rate        : {0} FPS (With G-SYNC @ {1} Hz: cap ~{2} FPS)" -f $(if ($fps -gt 0) { $fps } else { 'Uncapped' }), $hz, $recCap)
+        } else {
+            Write-Status 'OK'   "Mode detected         : Fixed Refresh (No G-SYNC)"
+            Write-Status $(if ($vsync -ne 0x47814940) { 'OK' } else { 'WARN' }) ("Global V-Sync         : {0} (Without G-SYNC: keep Off / App Controlled for low lag)" -f $(if ($vsync -eq 0x47814940) { 'Force On' } elseif ($vsync -eq 0x08416747) { 'Force Off' } else { 'Default/Off' }))
+        }
         Write-Status $(if ($llm -eq 1) { 'OK' } else { 'WARN' }) ("Low Latency Mode      : {0} (Recommended: On [1])" -f $(if ($llm -ge 0) { $llm } else { 'Default/Off' }))
-        Write-Status $(if ($pwr -eq 1) { 'OK' } else { 'WARN' }) ("Power Management      : {0} (1=Prefer Max Performance)" -f $(if ($pwr -eq 1) { 'Prefer Max Performance' } else { 'Normal / Default' }))
+        Write-Status $(if ($pwr -eq 1) { 'OK' } else { 'WARN' }) ("Power Management      : {0} (Recommended: Prefer Max Performance)" -f $(if ($pwr -eq 1) { 'Prefer Max Performance' } else { 'Normal / Default' }))
     } catch {
         Write-Status 'WARN' "Could not query NVAPI global profile."
     }
@@ -180,16 +186,14 @@ $excl = (Get-MpPreference).ExclusionPath
 if ($excl -and $excl.Count -gt 0) {
     Write-Status 'OK' ("Windows Defender excluded paths: {0} configured" -f $excl.Count)
 } else {
-    Write-Status 'WARN' "No Windows Defender folder exclusions found (real-time scan hits game files)."
+    Write-Status 'WARN' "No Windows Defender game folder exclusions found."
 }
 
 $brokenVk = 0; $activeVk = 0
 foreach ($vkKey in @('HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers', 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers')) {
     if (Test-Path $vkKey) {
-        $props = (Get-Item $vkKey).Property
-        foreach ($p in $props) {
-            $val = (Get-ItemProperty $vkKey).$p
-            if ($val -eq 0) {
+        foreach ($p in (Get-Item $vkKey).Property) {
+            if ((Get-ItemProperty $vkKey).$p -eq 0) {
                 if (-not (Test-Path $p)) { $brokenVk++ } else { $activeVk++ }
             }
         }
@@ -216,10 +220,9 @@ foreach ($c in $checks) {
     }
 }
 
-# 9. Quick Ping Stability Test
+# 9. Ping Stability Test
 Write-Section "9. PING STABILITY TEST (10 packets to 1.1.1.1)"
-$pingOut = ping -n 10 1.1.1.1 | Select-String -Pattern 'Lost|Minimum'
-$pingOut | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
+ping -n 10 1.1.1.1 | Select-String -Pattern 'Lost|Minimum' | ForEach-Object { Write-Host ("  " + $_.Line.Trim()) }
 
 Write-Host "`nDiagnostics complete." -ForegroundColor Cyan
 if (-not $NoPause) { Read-Host "Press Enter to close" }
