@@ -70,7 +70,13 @@ if (Test-Path $backupPath) {
         Write-Host "  Removed exclusion: $d" -ForegroundColor Green
     }
 
-    Write-Host "`n[6/7] Restoring Vulkan Implicit Layers & UWP startups..." -ForegroundColor Yellow
+    Write-Host "`n[6/7] Restoring Overlay DLLs, Vulkan Layers & UWP startups..." -ForegroundColor Yellow
+    foreach ($dll in $b.DisabledOverlayDlls) {
+        if (Test-Path -LiteralPath $dll.DisabledPath) {
+            Rename-Item -LiteralPath $dll.DisabledPath -NewName (Split-Path $dll.OriginalPath -Leaf) -ErrorAction SilentlyContinue
+            Write-Host ("  Restored [{0}]: {1}" -f $dll.Label, (Split-Path $dll.OriginalPath -Leaf)) -ForegroundColor Green
+        }
+    }
     foreach ($v in $b.DisabledVulkanLayers) {
         Set-ItemProperty -Path $v.Key -Name $v.Name -Value 0 -Type DWord -ErrorAction SilentlyContinue
         Write-Host "  Restored Vulkan layer: $($v.Name)" -ForegroundColor Green

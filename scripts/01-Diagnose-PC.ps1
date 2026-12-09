@@ -180,8 +180,8 @@ public class NvDrsAudit2 {
     }
 }
 
-# 7. Defender Exclusions & Vulkan Layers
-Write-Section "7. DEFENDER GAME EXCLUSIONS & VULKAN LAYERS"
+# 7. Defender Exclusions, Overlay DLLs & Vulkan Layers
+Write-Section "7. DEFENDER EXCLUSIONS, OVERLAY HOOKS & VULKAN LAYERS"
 $excl = (Get-MpPreference).ExclusionPath
 if ($excl -and $excl.Count -gt 0) {
     Write-Status 'OK' ("Windows Defender excluded paths: {0} configured" -f $excl.Count)
@@ -189,17 +189,40 @@ if ($excl -and $excl.Count -gt 0) {
     Write-Status 'WARN' "No Windows Defender game folder exclusions found."
 }
 
-$brokenVk = 0; $activeVk = 0
+$activeHooks = @()
+foreach ($p in @(
+    'C:\Program Files (x86)\Steam\GameOverlayRenderer64.dll',
+    'C:\Program Files\Electronic Arts\EA Desktop\EA Desktop\IGO64.dll',
+    'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\overlay64.dll',
+    'C:\Program Files (x86)\Overwolf\OWClient.dll'
+)) {
+    if (Test-Path -LiteralPath $p) { $activeHooks += (Split-Path $p -Leaf) }
+}
+foreach ($df in @('Discord','DiscordPTB','DiscordCanary','DiscordDevelopment')) {
+    $db = Join-Path $env:LOCALAPPDATA $df
+    if ((Test-Path $db) -and (Get-ChildItem $db -Filter 'DiscordHook*.dll' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        $activeHooks += "$df Hook"
+    }
+}
+if ($activeHooks.Count -gt 0) {
+    Write-Status 'WARN' ("Active third-party overlay DLL hooks: {0}" -f ($activeHooks -join ', '))
+} else {
+    Write-Status 'OK' "No active third-party overlay DLL hooks detected."
+}
+
+$brokenVk = 0; $overlayVk = 0
+$vkPat = 'SteamOverlayVulkanLayer|SteamFossilizeVulkanLayer|EOSOverlayVkLayer|Discord.*Vulkan|Overwolf|obs-vulkan|cfx_osd_vklayer|RTSSVkLayer|GalaxyOverlay|IGO|Ubisoft|SteelSeries|Medal|bdcamvk|Mirillis|ReShade'
 foreach ($vkKey in @('HKLM:\SOFTWARE\Khronos\Vulkan\ImplicitLayers', 'HKLM:\SOFTWARE\WOW6432Node\Khronos\Vulkan\ImplicitLayers')) {
     if (Test-Path $vkKey) {
         foreach ($p in (Get-Item $vkKey).Property) {
             if ((Get-ItemProperty $vkKey).$p -eq 0) {
-                if (-not (Test-Path $p)) { $brokenVk++ } else { $activeVk++ }
+                if (-not (Test-Path $p)) { $brokenVk++ }
+                elseif ($p -match $vkPat) { $overlayVk++ }
             }
         }
     }
 }
-Write-Status $(if ($brokenVk -eq 0) { 'OK' } else { 'WARN' }) ("Vulkan Implicit Layers: {0} active, {1} broken/missing manifest(s)" -f $activeVk, $brokenVk)
+Write-Status $(if ($brokenVk -eq 0 -and $overlayVk -eq 0) { 'OK' } else { 'WARN' }) ("Vulkan Implicit Layers: {0} overlay layer(s) active, {1} broken manifest(s)" -f $overlayVk, $brokenVk)
 
 # 8. Recent Event Log Red Flags (Last 7 Days)
 Write-Section "8. RECENT EVENT LOG RED FLAGS (Last 7 Days)"
